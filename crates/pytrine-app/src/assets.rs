@@ -5,9 +5,26 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [FileCode, FlaskConical]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        FileCode,
+        FlaskConical,
+        CircleDashed,
+        CircleSlash,
+        CirclePlay,
+        RotateCcw,
+        ChevronsDownUp,
+        ListX,
+        FolderCheck,
+        FolderX,
+        FileCheck,
+        FileX,
+    ]
+);
 
-/// Extra icons not in gpui-component's default set.
+/// The complete Lucide icon catalog. Icons outside gpui-component's default
+/// set must also be listed in `ExtraIcons` above to be bundled.
 pub use gpui_kit::assets::IconName as ExtraIcon;
 
 pub struct Assets;

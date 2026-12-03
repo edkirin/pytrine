@@ -1,98 +1,123 @@
 //! Project file explorer (left panel).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     list::ListItem,
+    menu::PopupMenuItem,
     tree::{TreeItem, TreeState, tree},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::{ExplorerOptions, FsNode, scan_project};
+use pytrine_core::FsNode;
+use pytrine_runner::TestStatus;
 
 use crate::assets::ExtraIcon;
-use crate::theme::ActiveTheme as _;
-
-#[derive(Debug, Clone, Copy)]
-struct NodeInfo {
-    is_dir: bool,
-    is_python: bool,
-}
+use crate::project::Project;
+use crate::theme::{ActiveTheme as _, ThemeColors};
 
 pub enum ExplorerEvent {
     OpenFile(PathBuf),
-    Scanned { files: usize },
 }
 
 pub struct Explorer {
-    root: PathBuf,
+    project: Entity<Project>,
     tree: Entity<TreeState>,
-    nodes: HashMap<SharedString, NodeInfo>,
-    error: Option<SharedString>,
-    loading: bool,
+    tree_revision: u64,
+    _observe: Subscription,
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
 
 impl Explorer {
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
+        let observe = cx.observe(&project, |this, _, cx| this.sync(cx));
         let mut this = Self {
-            root,
+            project,
             tree,
-            nodes: HashMap::new(),
-            error: None,
-            loading: true,
+            tree_revision: 0,
+            _observe: observe,
         };
-        this.rescan(cx);
+        this.sync(cx);
         this
     }
 
-    pub fn rescan(&mut self, cx: &mut Context<Self>) {
-        let root = self.root.clone();
-        let task =
-            cx.background_spawn(async move { scan_project(&root, &ExplorerOptions::default()) });
-        self.loading = true;
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.loading = false;
-                match result {
-                    Ok(root) => {
-                        this.error = None;
-                        this.nodes.clear();
-                        let items: Vec<TreeItem> = root
-                            .children()
-                            .iter()
-                            .map(|n| to_tree_item(n, &mut this.nodes))
-                            .collect();
-                        let files = this.nodes.values().filter(|n| !n.is_dir).count();
-                        this.tree.update(cx, |tree, cx| tree.set_items(items, cx));
-                        cx.emit(ExplorerEvent::Scanned { files });
-                    }
-                    Err(err) => this.error = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// Rebuilds tree items when the project's file tree changed.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        if project.tree_revision() != self.tree_revision
+            && let Some(root) = project.tree().cloned()
+        {
+            self.tree_revision = project.tree_revision();
+            let items: Vec<TreeItem> = root.children().iter().map(to_tree_item).collect();
+            self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+        }
+        cx.notify();
     }
 }
 
-fn to_tree_item(node: &FsNode, nodes: &mut HashMap<SharedString, NodeInfo>) -> TreeItem {
+fn to_tree_item(node: &FsNode) -> TreeItem {
     let id: SharedString = node.path.to_string_lossy().into_owned().into();
-    nodes.insert(
-        id.clone(),
-        NodeInfo {
-            is_dir: node.is_dir(),
-            is_python: node.is_python(),
-        },
-    );
-    TreeItem::new(id, node.name.clone())
-        .children(node.children().iter().map(|c| to_tree_item(c, nodes)))
+    TreeItem::new(id, node.name.clone()).children(node.children().iter().map(to_tree_item))
+}
+
+fn is_python(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "py" || e == "pyi")
+}
+
+/// Icon for a file/folder row given its test state.
+fn row_icon(
+    is_dir: bool,
+    expanded: bool,
+    path: &Path,
+    has_tests: bool,
+    status: Option<TestStatus>,
+    c: &ThemeColors,
+) -> Icon {
+    let failed = status.is_some_and(TestStatus::is_failure);
+    let passed = matches!(status, Some(TestStatus::Passed));
+    if is_dir {
+        let (name, color) = if failed {
+            (ExtraIcon::FolderX, c.status_failed)
+        } else if passed {
+            (ExtraIcon::FolderCheck, c.status_passed)
+        } else if expanded {
+            (
+                ExtraIcon::FolderOpen,
+                if has_tests {
+                    c.icon_python
+                } else {
+                    c.icon_folder
+                },
+            )
+        } else {
+            (
+                ExtraIcon::Folder,
+                if has_tests {
+                    c.icon_python
+                } else {
+                    c.icon_folder
+                },
+            )
+        };
+        return Icon::new(name).text_color(color);
+    }
+    if has_tests {
+        let (name, color) = if failed {
+            (ExtraIcon::FileX, c.status_failed)
+        } else if passed {
+            (ExtraIcon::FileCheck, c.status_passed)
+        } else {
+            (ExtraIcon::FlaskConical, c.icon_python)
+        };
+        Icon::new(name).text_color(color)
+    } else if is_python(path) {
+        Icon::new(ExtraIcon::FileCode).text_color(c.icon_python)
+    } else {
+        Icon::new(IconName::File).text_color(c.icon_file)
+    }
 }
 
 impl Render for Explorer {
@@ -108,14 +133,15 @@ impl Render for Explorer {
             .text_color(colors.text_muted)
             .child("PROJECT");
 
-        let body = if let Some(err) = &self.error {
+        let project = self.project.read(cx);
+        let body = if let Some(err) = project.scan_error() {
             div()
                 .p_3()
                 .text_sm()
                 .text_color(colors.status_failed)
-                .child(err.clone())
+                .child(err.to_string())
                 .into_any_element()
-        } else if self.loading && self.nodes.is_empty() {
+        } else if project.tree().is_none() {
             div()
                 .p_3()
                 .text_sm()
@@ -123,28 +149,26 @@ impl Render for Explorer {
                 .child("Scanning…")
                 .into_any_element()
         } else {
-            let nodes = self.nodes.clone();
             let view = cx.entity().downgrade();
+            let project_entity = self.project.clone();
+            let menu_project = self.project.clone();
             tree(&self.tree, move |ix, entry, _selected, _window, cx| {
                 let colors = cx.app_theme().colors;
                 let item = entry.item();
-                let info = nodes.get(&item.id).copied().unwrap_or(NodeInfo {
-                    is_dir: entry.is_folder(),
-                    is_python: false,
-                });
-                let (icon, icon_color): (Icon, Hsla) = if info.is_dir {
-                    let name = if entry.is_expanded() {
-                        IconName::FolderOpen
-                    } else {
-                        IconName::Folder
-                    };
-                    (Icon::new(name), colors.icon_folder)
-                } else if info.is_python {
-                    (Icon::new(ExtraIcon::FileCode), colors.icon_python)
-                } else {
-                    (Icon::new(IconName::File), colors.icon_file)
-                };
-                let chevron = div().w(px(16.)).flex_none().when(info.is_dir, |d| {
+                let path = PathBuf::from(item.id.as_ref());
+                let is_dir = entry.is_folder() || path.is_dir();
+                let project = project_entity.read(cx);
+                let has_tests = project.has_tests(&path);
+                let status = project.path_status(&path);
+                let icon = row_icon(
+                    is_dir,
+                    entry.is_expanded(),
+                    &path,
+                    has_tests,
+                    status,
+                    &colors,
+                );
+                let chevron = div().w(px(16.)).flex_none().when(entry.is_folder(), |d| {
                     d.child(
                         Icon::new(if entry.is_expanded() {
                             IconName::ChevronDown
@@ -155,7 +179,6 @@ impl Render for Explorer {
                         .text_color(colors.text_muted),
                     )
                 });
-                let path = PathBuf::from(item.id.as_ref());
                 let view = view.clone();
                 ListItem::new(ix)
                     .h(px(24.))
@@ -170,16 +193,52 @@ impl Render for Explorer {
                             .text_color(colors.text)
                             .whitespace_nowrap()
                             .child(chevron)
-                            .child(icon.small().text_color(icon_color))
+                            .child(icon.small())
                             .child(item.label.clone()),
                     )
                     .on_click(move |_, _, cx| {
-                        if !info.is_dir {
+                        if !is_dir {
                             let path = path.clone();
                             view.update(cx, |_, cx| cx.emit(ExplorerEvent::OpenFile(path)))
                                 .ok();
                         }
                     })
+            })
+            .context_menu(move |_ix, entry, menu, _window, cx| {
+                let path = PathBuf::from(entry.item().id.as_ref());
+                let project = menu_project.read(cx);
+                let can_run = project.has_tests(&path) || path.is_dir();
+                let node_id = project.node_id(&path);
+                let run_project = menu_project.clone();
+                let run_path = path.clone();
+                menu.item(
+                    PopupMenuItem::new("Run tests")
+                        .icon(Icon::new(IconName::Play))
+                        .disabled(!can_run)
+                        .on_click(move |_, _, cx| {
+                            run_project.update(cx, |p, cx| p.run_path(&run_path, cx));
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Copy path")
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click({
+                            let path = path.display().to_string();
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Copy pytest node id").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(node_id.clone()))
+                    }),
+                )
+                .item(PopupMenuItem::new("Reveal in file manager").on_click({
+                    let path = path.clone();
+                    move |_, _, cx| cx.reveal_path(&path)
+                }))
             })
             .into_any_element()
         };

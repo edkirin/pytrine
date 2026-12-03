@@ -28,8 +28,6 @@ fn hexa(rgb: u32, alpha: f32) -> Hsla {
 }
 
 /// Colors of UI surfaces and text.
-// Test status colors are used from phase 1 (results, gutter icons).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeColors {
     /// Main window background (behind the editor/preview).
@@ -64,6 +62,18 @@ pub struct ThemeColors {
     pub status_skipped: Hsla,
     pub status_running: Hsla,
     pub status_not_run: Hsla,
+
+    /// Background of a source line where a test failed.
+    pub failed_line_background: Hsla,
+    pub link: Hsla,
+    pub progress_track: Hsla,
+}
+
+/// The 16 ANSI terminal colors (0-7 normal, 8-15 bright) and defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct TerminalColors {
+    pub foreground: Hsla,
+    pub ansi: [Hsla; 16],
 }
 
 /// Colors of syntax-highlighted source code.
@@ -91,6 +101,7 @@ pub struct Theme {
     pub kind: ThemeKind,
     pub colors: ThemeColors,
     pub syntax: SyntaxColors,
+    pub terminal: TerminalColors,
 }
 
 impl Global for Theme {}
@@ -131,6 +142,9 @@ impl Theme {
                 status_skipped: hex(0x868a91),
                 status_running: hex(0x3574f0),
                 status_not_run: hex(0x6f737a),
+                failed_line_background: hexa(0xe55765, 0.16),
+                link: hex(0x548af7),
+                progress_track: hex(0x393b40),
             },
             syntax: SyntaxColors {
                 text: hex(0xbcbec4),
@@ -148,6 +162,27 @@ impl Theme {
                 decorator: hex(0xb3ae60),
                 operator: hex(0xbcbec4),
                 punctuation: hex(0xbcbec4),
+            },
+            terminal: TerminalColors {
+                foreground: hex(0xbcbec4),
+                ansi: [
+                    hex(0x1e1f22),
+                    hex(0xf0524f),
+                    hex(0x5c962c),
+                    hex(0xa68a0d),
+                    hex(0x3993d4),
+                    hex(0xa771bf),
+                    hex(0x00a3a3),
+                    hex(0x808080),
+                    hex(0x595959),
+                    hex(0xff4050),
+                    hex(0x4fc414),
+                    hex(0xe5bf00),
+                    hex(0x1fb0ff),
+                    hex(0xed7eed),
+                    hex(0x00e5e5),
+                    hex(0xffffff),
+                ],
             },
         }
     }
@@ -180,6 +215,9 @@ impl Theme {
                 status_skipped: hex(0x818594),
                 status_running: hex(0x3574f0),
                 status_not_run: hex(0xa8adbd),
+                failed_line_background: hexa(0xdb3b4b, 0.12),
+                link: hex(0x2a5fd1),
+                progress_track: hex(0xdfe1e5),
             },
             syntax: SyntaxColors {
                 text: hex(0x080808),
@@ -197,6 +235,27 @@ impl Theme {
                 decorator: hex(0x9e880d),
                 operator: hex(0x080808),
                 punctuation: hex(0x080808),
+            },
+            terminal: TerminalColors {
+                foreground: hex(0x080808),
+                ansi: [
+                    hex(0x000000),
+                    hex(0xc4314b),
+                    hex(0x067d17),
+                    hex(0x8a6a00),
+                    hex(0x0033b3),
+                    hex(0x871094),
+                    hex(0x00627a),
+                    hex(0x6c707e),
+                    hex(0x818594),
+                    hex(0xe55765),
+                    hex(0x369650),
+                    hex(0xc27d04),
+                    hex(0x3574f0),
+                    hex(0xa571e6),
+                    hex(0x1a9e9e),
+                    hex(0xffffff),
+                ],
             },
         }
     }

@@ -1,9 +1,12 @@
 mod assets;
 mod code_view;
 mod explorer;
+mod project;
 mod project_view;
+mod run_view;
 mod syntax;
 mod theme;
+mod ui;
 mod workspace;
 
 use std::path::PathBuf;
@@ -16,10 +19,26 @@ use crate::workspace::Workspace;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    // Usage: pytrine [PROJECT_DIR [FILE]]
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let project: Option<PathBuf> = args.next();
-    let file: Option<PathBuf> = args.next();
+    // Usage: pytrine [PROJECT_DIR [FILE]] [--run TARGET]...
+    let mut positional = Vec::new();
+    let mut runs = Vec::new();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--run" {
+            match args.next() {
+                Some(target) => runs.push(target.to_string_lossy().into_owned()),
+                None => {
+                    eprintln!("pytrine: --run needs a target (path or pytest node id)");
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            positional.push(PathBuf::from(arg));
+        }
+    }
+    let mut positional = positional.into_iter();
+    let project: Option<PathBuf> = positional.next();
+    let file: Option<PathBuf> = positional.next();
     if let Some(path) = &project
         && !path.is_dir()
     {
@@ -45,7 +64,7 @@ fn main() {
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                let view = cx.new(|cx| Workspace::new(project, file, settings, cx));
+                let view = cx.new(|cx| Workspace::new(project, file, runs, settings, cx));
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
                 view

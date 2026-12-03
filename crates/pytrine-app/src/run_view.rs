@@ -1,0 +1,983 @@
+//! A run tab: toolbar, summary with progress, live result tree and output.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    menu::{ContextMenuExt as _, PopupMenuItem},
+    resizable::{h_resizable, resizable_panel},
+    scroll::ScrollableElement as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use pytrine_runner::{
+    NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel, RunRequest, RunState,
+    StyledLine, TestStatus, find_links, format_duration,
+};
+
+use crate::assets::ExtraIcon;
+use crate::project::{Project, RunTarget};
+use crate::theme::{ActiveTheme as _, Theme};
+use crate::ui::{ansi_highlight, status_icon, status_label};
+
+const ROW_HEIGHT: f32 = 22.;
+const MAX_BATCH: usize = 512;
+
+pub enum RunViewEvent {
+    /// Open a source file at a zero-based line.
+    OpenLocation { path: PathBuf, line: usize },
+}
+
+/// Output composed for one selected test.
+struct Detail {
+    node: usize,
+    revision: u64,
+    buffer: OutputBuffer,
+}
+
+pub struct RunView {
+    project: Entity<Project>,
+    target: RunTarget,
+    model: RunModel,
+    output: OutputBuffer,
+    handle: Option<Arc<RunHandle>>,
+    request: Option<RunRequest>,
+    error: Option<SharedString>,
+    interrupted: bool,
+    waiting_for_interpreter: bool,
+    started: Instant,
+    collapsed: HashSet<usize>,
+    selected: usize,
+    show_passed: bool,
+    rows: Vec<(usize, usize)>,
+    rows_dirty: bool,
+    tree_scroll: UniformListScrollHandle,
+    output_scroll: UniformListScrollHandle,
+    detail: Option<Detail>,
+    focus: FocusHandle,
+    _task: Option<Task<()>>,
+    _ticker: Option<Task<()>>,
+}
+
+impl EventEmitter<RunViewEvent> for RunView {}
+
+impl RunView {
+    pub fn new(project: Entity<Project>, target: RunTarget, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            project,
+            target,
+            model: RunModel::new(),
+            output: OutputBuffer::default(),
+            handle: None,
+            request: None,
+            error: None,
+            interrupted: false,
+            waiting_for_interpreter: false,
+            started: Instant::now(),
+            collapsed: HashSet::new(),
+            selected: RunModel::ROOT,
+            show_passed: true,
+            rows: Vec::new(),
+            rows_dirty: true,
+            tree_scroll: UniformListScrollHandle::new(),
+            output_scroll: UniformListScrollHandle::new(),
+            detail: None,
+            focus: cx.focus_handle(),
+            _task: None,
+            _ticker: None,
+        };
+        this.start(cx);
+        this
+    }
+
+    pub fn target(&self) -> &RunTarget {
+        &self.target
+    }
+
+    pub fn title(&self) -> SharedString {
+        format!("Tests in {}", self.target.label).into()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.handle.is_some() || self.waiting_for_interpreter
+    }
+
+    /// Aggregated status, for the tab icon.
+    pub fn status(&self) -> TestStatus {
+        if self.is_running() {
+            TestStatus::Running
+        } else if self.error.is_some() {
+            TestStatus::Error
+        } else {
+            self.model.counts().aggregate()
+        }
+    }
+
+    fn reset(&mut self) {
+        self.model = RunModel::new();
+        self.output = OutputBuffer::default();
+        self.error = None;
+        self.interrupted = false;
+        self.selected = RunModel::ROOT;
+        self.collapsed.clear();
+        self.detail = None;
+        self.rows_dirty = true;
+        self.started = Instant::now();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.reset();
+        let project = self.project.read(cx);
+        if project.is_detecting_interpreters() {
+            // Start as soon as interpreter detection finishes.
+            self.waiting_for_interpreter = true;
+            self._task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let ready = this
+                        .update(cx, |this, cx| {
+                            !this.project.read(cx).is_detecting_interpreters()
+                        })
+                        .unwrap_or(true);
+                    if ready {
+                        break;
+                    }
+                }
+                this.update(cx, |this, cx| this.start(cx)).ok();
+            }));
+            cx.notify();
+            return;
+        }
+        self.waiting_for_interpreter = false;
+        let Some(interpreter) = project.interpreter() else {
+            self.error = Some(
+                "No Python interpreter found. Create a virtualenv (e.g. `uv venv`) in the project."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let request = RunRequest {
+            python: interpreter.path.clone(),
+            cwd: project.root().clone(),
+            args: self.target.args.clone(),
+            env: Vec::new(),
+        };
+        // Pick up edits made to test files since the last run.
+        self.project.update(cx, |p, cx| p.refresh_tests(cx));
+
+        self.output
+            .push_str(&format!("\x1b[2m$ {}\x1b[0m\n", request.shell_command()));
+        let handle = match pytrine_runner::start(&request) {
+            Ok(handle) => Arc::new(handle),
+            Err(err) => {
+                self.error = Some(format!("Cannot start pytest: {err:#}").into());
+                cx.notify();
+                return;
+            }
+        };
+        self.request = Some(request);
+        self.handle = Some(handle.clone());
+        let messages = handle.messages.clone();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(first) = messages.recv().await {
+                let mut batch = vec![first];
+                while batch.len() < MAX_BATCH
+                    && let Ok(next) = messages.try_recv()
+                {
+                    batch.push(next);
+                }
+                let done = batch.iter().any(|m| matches!(m, RunMessage::Exited(_)));
+                if this
+                    .update(cx, |this, cx| this.apply_batch(batch, cx))
+                    .is_err()
+                    || done
+                {
+                    break;
+                }
+            }
+        }));
+        // Repaint periodically so the elapsed time in the summary advances.
+        self._ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.is_running()
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn apply_batch(&mut self, batch: Vec<RunMessage>, cx: &mut Context<Self>) {
+        let follow = self.output_scroll.is_scrolled_to_end().unwrap_or(true);
+        let mut output_changed = false;
+        let mut exited = None;
+        for message in batch {
+            match message {
+                RunMessage::Output(bytes) => {
+                    self.output.push_bytes(&bytes);
+                    output_changed = true;
+                }
+                RunMessage::Event(event) => {
+                    self.model.apply(event);
+                    self.rows_dirty = true;
+                }
+                RunMessage::ProtocolError(err) => log::warn!("plugin protocol: {err}"),
+                RunMessage::Exited(code) => exited = Some(code),
+            }
+        }
+        if let Some(code) = exited {
+            self.interrupted = self.handle.as_ref().is_some_and(|h| h.was_interrupted());
+            self.model.finish(code);
+            self.handle = None;
+            self.rows_dirty = true;
+            self.select_first_failure();
+        }
+        let changes = self.model.take_changes();
+        if !changes.is_empty()
+            && let Some(rootdir) = self.model.rootdir.clone()
+        {
+            self.project
+                .update(cx, |p, cx| p.record_results(&rootdir, changes, cx));
+        }
+        if output_changed && follow && self.selected == RunModel::ROOT {
+            self.output_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    fn select_first_failure(&mut self) {
+        let first = self
+            .model
+            .leaves()
+            .find(|&ix| self.model.node(ix).status.is_failure());
+        if let Some(ix) = first {
+            self.select(ix);
+            self.refresh_rows();
+            if let Some(row) = self.rows.iter().position(|(i, _)| *i == ix) {
+                self.tree_scroll.scroll_to_item(row, ScrollStrategy::Center);
+            }
+        }
+    }
+
+    pub fn rerun(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.handle.take() {
+            handle.kill();
+        }
+        self._task = None;
+        self.start(cx);
+    }
+
+    pub fn rerun_failed(&mut self, cx: &mut Context<Self>) {
+        let failed = self.model.failed_nodeids();
+        if failed.is_empty() || self.is_running() {
+            return;
+        }
+        self.target = RunTarget {
+            label: format!("{} (failed)", self.base_label()),
+            args: failed,
+        };
+        self.rerun(cx);
+    }
+
+    fn base_label(&self) -> String {
+        self.target.label.trim_end_matches(" (failed)").to_string()
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.handle {
+            handle.stop();
+            cx.notify();
+        }
+    }
+
+    fn select(&mut self, ix: usize) {
+        self.selected = ix;
+        self.output_scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    fn toggle(&mut self, ix: usize) {
+        if !self.collapsed.remove(&ix) {
+            self.collapsed.insert(ix);
+        }
+        self.rows_dirty = true;
+    }
+
+    fn set_all_collapsed(&mut self, collapsed: bool) {
+        self.collapsed.clear();
+        if collapsed {
+            for ix in 1..self.model.len() {
+                if !self.model.node(ix).children.is_empty() {
+                    self.collapsed.insert(ix);
+                }
+            }
+        }
+        self.rows_dirty = true;
+    }
+
+    fn refresh_rows(&mut self) {
+        if !self.rows_dirty {
+            return;
+        }
+        let show_passed = self.show_passed;
+        self.rows = self.model.visible_rows(
+            |ix| self.collapsed.contains(&ix),
+            |node| {
+                show_passed
+                    || !matches!(
+                        node.display_status(),
+                        TestStatus::Passed | TestStatus::XFailed
+                    )
+            },
+        );
+        self.rows_dirty = false;
+    }
+
+    /// Absolute path of a path reported relative to the pytest rootdir.
+    fn resolve(&self, path: &str, cx: &App) -> Option<PathBuf> {
+        let p = PathBuf::from(path);
+        if p.is_absolute() {
+            return p.exists().then_some(p);
+        }
+        let project_root = self.project.read(cx).root().clone();
+        [self.model.rootdir.clone(), Some(project_root)]
+            .into_iter()
+            .flatten()
+            .map(|root| root.join(&p))
+            .find(|p| p.exists())
+    }
+
+    fn open_node_source(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let node = self.model.node(ix);
+        let location = node.location.clone().or_else(|| match node.kind {
+            NodeKind::Module => Some((node.nodeid.clone(), 0)),
+            _ => None,
+        });
+        if let Some((path, line)) = location
+            && let Some(path) = self.resolve(&path, cx)
+        {
+            cx.emit(RunViewEvent::OpenLocation { path, line });
+        }
+    }
+
+    fn run_node(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let node = self.model.node(ix);
+        if ix == RunModel::ROOT {
+            self.rerun(cx);
+            return;
+        }
+        let target = RunTarget {
+            label: node.nodeid.clone(),
+            args: vec![node.nodeid.clone()],
+        };
+        self.project.update(cx, |p, cx| p.request_run(target, cx));
+    }
+
+    // -- output ------------------------------------------------------------
+
+    fn ensure_detail(&mut self) {
+        let ix = self.selected;
+        if ix == RunModel::ROOT || !self.model.node(ix).is_leaf() {
+            self.detail = None;
+            return;
+        }
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.node == ix && d.revision == self.model.revision)
+        {
+            return;
+        }
+        let buffer = compose_detail(self.model.node(ix));
+        self.detail = Some(Detail {
+            node: ix,
+            revision: self.model.revision,
+            buffer,
+        });
+    }
+
+    fn shown_output(&self) -> &OutputBuffer {
+        match &self.detail {
+            Some(d) => &d.buffer,
+            None => &self.output,
+        }
+    }
+
+    fn render_output_line(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.app_theme().clone();
+        let Some(line) = self.shown_output().lines().get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        let links = find_links(&line.text);
+        let highlights = line_highlights(&line, &links, &theme);
+        let styled = StyledText::new(SharedString::from(line.text)).with_highlights(highlights);
+        let _ = window;
+        let row = div()
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .px_3();
+        if links.is_empty() {
+            return row.child(styled).into_any_element();
+        }
+        let ranges: Vec<Range<usize>> = links.iter().map(|l| l.range.clone()).collect();
+        let view = cx.entity().downgrade();
+        row.child(
+            InteractiveText::new(("out", ix), styled).on_click(ranges, move |i, _, cx| {
+                let link = links[i].clone();
+                view.update(cx, |this, cx| {
+                    if let Some(path) = this.resolve(&link.path, cx) {
+                        cx.emit(RunViewEvent::OpenLocation {
+                            path,
+                            line: link.line.saturating_sub(1),
+                        });
+                    }
+                })
+                .ok();
+            }),
+        )
+        .into_any_element()
+    }
+
+    // -- tree --------------------------------------------------------------
+
+    fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.app_theme().colors;
+        let Some(&(ix, depth)) = self.rows.get(row) else {
+            return div().into_any_element();
+        };
+        let node = self.model.node(ix);
+        let has_children = !node.children.is_empty();
+        let collapsed = self.collapsed.contains(&ix);
+        let status = node.display_status();
+        let selected = self.selected == ix;
+        let finished = node.counts.finished() > 0 || (node.is_leaf() && status.is_finished());
+        let duration: Option<SharedString> =
+            finished.then(|| format_duration(node.duration).into());
+        let name: SharedString = node.name.clone().into();
+        let running = self.model.running_node() == Some(ix);
+
+        let chevron =
+            div()
+                .w(px(16.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .when(has_children, |d| {
+                    d.child(
+                        div()
+                            .id(("chevron", ix))
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .xsmall()
+                                .text_color(colors.text_muted),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle(ix);
+                                cx.notify();
+                            })),
+                    )
+                });
+
+        div()
+            .id(("row", ix))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl(px(6. + 14. * depth as f32))
+            .pr_2()
+            .text_sm()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(colors.selection))
+            .when(!selected, |d| d.hover(|s| s.bg(colors.hover)))
+            .when(running, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .child(chevron)
+            .child(
+                div()
+                    .flex_none()
+                    .child(status_icon(("status", ix), status, &colors)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .child(name),
+            )
+            .when_some(duration, |d, text| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .child(text),
+                )
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() >= 2 {
+                    if has_children {
+                        this.toggle(ix);
+                    } else {
+                        this.open_node_source(ix, cx);
+                    }
+                } else {
+                    this.select(ix);
+                }
+                cx.notify();
+            }))
+            .context_menu({
+                let view = cx.entity().downgrade();
+                let nodeid = node.nodeid.clone();
+                move |menu, _, _| {
+                    let (run, open) = (view.clone(), view.clone());
+                    let nodeid = nodeid.clone();
+                    menu.item(
+                        PopupMenuItem::new("Run")
+                            .icon(Icon::new(IconName::Play))
+                            .on_click(move |_, _, cx| {
+                                run.update(cx, |this, cx| this.run_node(ix, cx)).ok();
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Jump to source").on_click(move |_, _, cx| {
+                            open.update(cx, |this, cx| this.open_node_source(ix, cx))
+                                .ok();
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Copy pytest node id")
+                            .icon(Icon::new(IconName::Copy))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(nodeid.clone()))
+                            }),
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.app_theme().colors;
+        let running = self.is_running();
+        let has_failed = !running && !self.model.failed_nodeids().is_empty();
+        let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(colors.border);
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap_0p5()
+            .h(px(34.))
+            .px_1()
+            .bg(colors.bar)
+            .border_b_1()
+            .border_color(colors.border)
+            .child(
+                Button::new("rerun")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::RotateCcw).text_color(colors.status_passed))
+                    .tooltip("Rerun (Shift+F10)")
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun(cx))),
+            )
+            .child(
+                Button::new("rerun-failed")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::RotateCcw).text_color(colors.status_failed))
+                    .tooltip("Rerun failed tests")
+                    .disabled(!has_failed)
+                    .on_click(cx.listener(|this, _, _, cx| this.rerun_failed(cx))),
+            )
+            .child(
+                Button::new("stop")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::Square).text_color(if running {
+                        colors.status_failed
+                    } else {
+                        colors.text_muted
+                    }))
+                    .tooltip("Stop (click again to kill)")
+                    .disabled(!running)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            )
+            .child(sep())
+            .child(
+                Button::new("show-passed")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Check).text_color(colors.status_passed))
+                    .selected(self.show_passed)
+                    .tooltip("Show passed tests")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_passed = !this.show_passed;
+                        this.rows_dirty = true;
+                        cx.notify();
+                    })),
+            )
+            .child(sep())
+            .child(
+                Button::new("expand-all")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronsUpDown)
+                    .tooltip("Expand all")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_all_collapsed(false);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("collapse-all")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::ChevronsDownUp))
+                    .tooltip("Collapse all")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_all_collapsed(true);
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .when_some(self.request.as_ref(), |d, req| {
+                let command = req.shell_command();
+                d.child(
+                    Button::new("copy-command")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Copy)
+                        .tooltip("Copy as shell command")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                        }),
+                )
+            })
+    }
+
+    fn summary(&self) -> (TestStatus, String) {
+        if let Some(err) = &self.error {
+            return (TestStatus::Error, err.to_string());
+        }
+        let counts = self.model.counts();
+        let total = counts.total();
+        let duration = format_duration(if self.is_running() {
+            self.started.elapsed().as_secs_f64()
+        } else {
+            self.model.duration()
+        });
+        if self.waiting_for_interpreter {
+            return (TestStatus::Running, "Detecting Python interpreter…".into());
+        }
+        if self.is_running() {
+            return match self.model.state {
+                RunState::Starting => (TestStatus::Running, "Starting pytest…".into()),
+                _ if total == 0 => (TestStatus::Running, "Collecting tests…".into()),
+                _ => (
+                    TestStatus::Running,
+                    format!("Running… {} / {total}", counts.finished()),
+                ),
+            };
+        }
+        let exit_code = match self.model.state {
+            RunState::Finished { exit_code } => exit_code,
+            _ => None,
+        };
+        if total == 0 {
+            let text = match (self.model.exitstatus, exit_code) {
+                (Some(5), _) => "No tests were found".to_string(),
+                (None, Some(code)) if code != 0 => {
+                    format!("pytest exited with code {code} — see the output")
+                }
+                (None, None) => "pytest was terminated".to_string(),
+                _ => "No tests ran".to_string(),
+            };
+            return (TestStatus::Error, text);
+        }
+        let mut parts = Vec::new();
+        for (status, label) in [
+            (TestStatus::Failed, "failed"),
+            (TestStatus::Error, "error"),
+            (TestStatus::Passed, "passed"),
+            (TestStatus::Skipped, "skipped"),
+            (TestStatus::XFailed, "xfailed"),
+            (TestStatus::XPassed, "xpassed"),
+            (TestStatus::NotRun, "not run"),
+        ] {
+            let n = counts.get(status);
+            if n > 0 {
+                let plural = if status == TestStatus::Error && n > 1 {
+                    "s"
+                } else {
+                    ""
+                };
+                parts.push(format!("{n} {label}{plural}"));
+            }
+        }
+        let prefix = if self.interrupted { "Stopped: " } else { "" };
+        let tests = if total == 1 { "test" } else { "tests" };
+        (
+            counts.aggregate(),
+            format!(
+                "{prefix}{} — {total} {tests} total, {duration}",
+                parts.join(", ")
+            ),
+        )
+    }
+
+    fn render_summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.app_theme().colors;
+        let (status, text) = self.summary();
+        let counts = self.model.counts();
+        let total = counts.total().max(1) as f32;
+        let fraction = if self.is_running() {
+            counts.finished() as f32 / total
+        } else if counts.total() > 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let bar_color = if counts.failures() > 0 || self.error.is_some() {
+            colors.status_failed
+        } else if self.is_running() {
+            colors.status_running
+        } else {
+            colors.status_passed
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .px_3()
+                    .text_sm()
+                    .text_color(colors.text)
+                    .child(status_icon("summary-status", status, &colors))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .h(px(2.))
+                    .w_full()
+                    .bg(colors.progress_track)
+                    .child(div().h_full().w(relative(fraction)).bg(bar_color)),
+            )
+    }
+}
+
+/// Builds the output shown for a single test.
+fn compose_detail(node: &ResultNode) -> OutputBuffer {
+    let mut b = OutputBuffer::default();
+    let status = node.display_status();
+    b.push_str(&format!("\x1b[1m{}\x1b[0m\n", node.nodeid));
+    let mut meta = vec![status_label(status).to_string()];
+    if status.is_finished() {
+        meta.push(format_duration(node.duration));
+    }
+    if let Some((path, line)) = &node.location {
+        meta.push(format!("{path}:{}", line + 1));
+    }
+    b.push_str(&format!("\x1b[2m{}\x1b[0m\n\n", meta.join("  ·  ")));
+    if let Some(err) = &node.collect_error {
+        b.push_str("\x1b[31mCollection error\x1b[0m\n");
+        b.push_str(err);
+        b.push_str("\n");
+    }
+    let Some(report) = &node.report else {
+        if node.collect_error.is_none() {
+            b.push_str("\x1b[2mNo output (test has not run).\x1b[0m\n");
+        }
+        return b;
+    };
+    if !report.longrepr.is_empty() {
+        let color = if status.is_failure() { "31" } else { "33" };
+        b.push_str(&format!("\x1b[{color}m"));
+        b.push_str(&report.longrepr);
+        b.push_str("\x1b[0m\n\n");
+    }
+    for (title, text) in [
+        ("Captured stdout", &report.stdout),
+        ("Captured stderr", &report.stderr),
+        ("Captured log", &report.log),
+    ] {
+        if !text.is_empty() {
+            b.push_str(&format!("\x1b[2m───── {title} ─────\x1b[0m\n"));
+            b.push_str(text);
+            if !text.ends_with('\n') {
+                b.push_str("\n");
+            }
+        }
+    }
+    if report.longrepr.is_empty()
+        && report.stdout.is_empty()
+        && report.stderr.is_empty()
+        && report.log.is_empty()
+    {
+        b.push_str("\x1b[2mNo captured output.\x1b[0m\n");
+    }
+    b
+}
+
+/// ANSI highlights with clickable links overlaid (sorted, non-overlapping).
+fn line_highlights(
+    line: &StyledLine,
+    links: &[pytrine_runner::SourceLink],
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = vec![0, line.text.len()];
+    for (r, _) in &line.spans {
+        cuts.extend([r.start, r.end]);
+    }
+    for l in links {
+        cuts.extend([l.range.start, l.range.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b || !line.text.is_char_boundary(a) || !line.text.is_char_boundary(b) {
+            continue;
+        }
+        let ansi = line.spans.iter().find(|(r, _)| r.start <= a && b <= r.end);
+        let is_link = links.iter().any(|l| l.range.start <= a && b <= l.range.end);
+        if ansi.is_none() && !is_link {
+            continue;
+        }
+        let mut style = ansi
+            .map(|(_, s)| ansi_highlight(s, theme))
+            .unwrap_or_default();
+        if is_link {
+            style.color = Some(theme.colors.link);
+            style.underline = Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            });
+        }
+        out.push((a..b, style));
+    }
+    out
+}
+
+impl Focusable for RunView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for RunView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.app_theme().colors;
+        let theme = cx.app_theme().clone();
+        let mono = cx.theme().mono_font_family.clone();
+        self.refresh_rows();
+        self.ensure_detail();
+
+        let row_count = self.rows.len();
+        let tree = div()
+            .size_full()
+            .relative()
+            .bg(colors.surface)
+            .child(
+                uniform_list(
+                    "results",
+                    row_count,
+                    cx.processor(|this, range: Range<usize>, _window, cx| {
+                        range.map(|row| this.render_row(row, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.tree_scroll)
+                .size_full(),
+            )
+            .vertical_scrollbar(&self.tree_scroll);
+
+        let line_count = self.shown_output().lines().len();
+        let output = div()
+            .size_full()
+            .relative()
+            .bg(colors.editor_background)
+            .font_family(mono)
+            .text_size(px(12.5))
+            .text_color(theme.terminal.foreground)
+            .child(
+                uniform_list(
+                    "output",
+                    line_count,
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        range
+                            .map(|ix| this.render_output_line(ix, window, cx))
+                            .collect()
+                    }),
+                )
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(&self.output_scroll)
+                .size_full()
+                .py_1(),
+            )
+            .vertical_scrollbar(&self.output_scroll);
+
+        let right = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_summary(cx))
+            .child(div().flex_1().min_h_0().child(output));
+
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_toolbar(cx))
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("run-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(380.))
+                                .size_range(px(180.)..px(1200.))
+                                .child(tree),
+                        )
+                        .child(resizable_panel().child(right)),
+                ),
+            )
+    }
+}

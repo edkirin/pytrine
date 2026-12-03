@@ -3,15 +3,22 @@
 A fast, standalone GUI test runner for Python (pytest) projects, built with
 Rust and [GPUI](https://www.gpui.rs/) via [gpui-kit](https://gpui-kit.com).
 
-**Status:** phase 0 (prototype): window, project explorer, syntax-highlighted
-file preview, light/dark theme system.
+**Status:** phase 1 (MVP): interpreter detection, static test detection with
+explorer and gutter markers, running tests through a pytest plugin with a live
+result tree, output, summary, rerun / rerun failed / stop, clickable tracebacks.
 
 ## Running
 
 ```sh
 cargo run --release -- /path/to/project            # open a project
 cargo run --release -- /path/to/project tests/x.py # ...and preview a file
+cargo run --release -- /path/to/project --run tests/ # ...and start a run
 ```
+
+Run tests from the explorer's context menu (folder or file), from the ▶ icons
+in the preview gutter (module, class, test), or with `--run`. The interpreter
+is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
+`python3` on `PATH`) and can be changed from the status bar.
 
 The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 
@@ -20,19 +27,31 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl/Cmd+O       | Open project  |
 | Ctrl/Cmd+W       | Close tab     |
 | Ctrl/Cmd+Q       | Quit          |
+| Shift+F10        | Rerun         |
+| Ctrl/Cmd+F2      | Stop run      |
 
 The theme toggle (sun/moon in the header) is saved to
 `~/.config/pytrine/settings.toml` (platform config dir).
 
 ## Layout
 
-| Crate          | Contents                                                        |
-| -------------- | --------------------------------------------------------------- |
-| `pytrine-core` | UI-free model: project file tree scanning, settings (TOML)      |
-| `pytrine-app`  | GPUI app: workspace, explorer, code preview, theme, highlighting |
+| Crate               | Contents                                                          |
+| ------------------- | ----------------------------------------------------------------- |
+| `pytrine-core`      | UI-free model: project file tree scanning, settings (TOML)        |
+| `pytrine-python`    | Interpreter / virtualenv detection, pytest version probing        |
+| `pytrine-discovery` | pytest config reading, static test detection (tree-sitter)        |
+| `pytrine-runner`    | Process control, plugin protocol, result tree, ANSI output, links |
+| `pytrine-app`       | GPUI app: workspace, explorer, preview, run tabs, theme           |
+| `python/pytrine_plugin.py` | pytest plugin, embedded in the binary                      |
 
-Further crates from the design (`pytrine-discovery`, `pytrine-runner`,
-`pytrine-python`, the pytest plugin) arrive in later phases.
+### Runner protocol
+
+The plugin is written to a temp dir and loaded with `-p pytrine_plugin`. It
+connects to a loopback TCP port (`PYTRINE_PORT`) and streams JSON lines:
+`session_started`, `collected`, `collect_error`, `test_started`,
+`test_finished` (outcome, duration, captured output, traceback, crash
+location) and `session_finished`. pytest runs in its own process group so
+Stop (SIGINT, second click SIGKILL) reaches all child processes.
 
 ### Theme
 
@@ -46,4 +65,6 @@ gpui-component's theme so library widgets match. A new theme is a new palette.
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+# end-to-end runner tests need a Python with pytest:
+PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 ```

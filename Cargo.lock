@@ -5360,6 +5360,9 @@ dependencies = [
  "gpui-kit",
  "log",
  "pytrine-core",
+ "pytrine-discovery",
+ "pytrine-python",
+ "pytrine-runner",
  "tree-sitter",
  "tree-sitter-highlight",
  "tree-sitter-python 0.25.0",
@@ -5377,6 +5380,37 @@ dependencies = [
  "serde",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "pytrine-discovery"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "tree-sitter",
+ "tree-sitter-python 0.25.0",
+]
+
+[[package]]
+name = "pytrine-python"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "pytrine-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -10,6 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 pytrine-core.workspace = true
+pytrine-python.workspace = true
+pytrine-discovery.workspace = true
+pytrine-runner.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true

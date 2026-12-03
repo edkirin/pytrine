@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::*;
 use pytrine_core::{Settings, ThemeKind};
@@ -14,7 +15,10 @@ use crate::explorer::project_name;
 use crate::project_view::ProjectView;
 use crate::theme::{self, ActiveTheme as _};
 
-actions!(pytrine, [OpenProject, ToggleTheme, CloseTab, Quit]);
+actions!(
+    pytrine,
+    [OpenProject, ToggleTheme, CloseTab, Quit, Rerun, StopRun]
+);
 
 /// The platform's primary shortcut modifier: Cmd on macOS, Ctrl elsewhere.
 macro_rules! primary {
@@ -32,6 +36,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary!("o"), OpenProject, None),
         KeyBinding::new(primary!("w"), CloseTab, None),
         KeyBinding::new(primary!("q"), Quit, None),
+        KeyBinding::new("shift-f10", Rerun, None),
+        KeyBinding::new(primary!("f2"), StopRun, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
@@ -40,12 +46,14 @@ pub struct Workspace {
     project: Option<Entity<ProjectView>>,
     settings: Settings,
     focus: FocusHandle,
+    _observe: Option<Subscription>,
 }
 
 impl Workspace {
     pub fn new(
         project: Option<PathBuf>,
         file: Option<PathBuf>,
+        runs: Vec<String>,
         settings: Settings,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -53,14 +61,22 @@ impl Workspace {
             project: None,
             settings,
             focus: cx.focus_handle(),
+            _observe: None,
         };
         if let Some(path) = project {
             this.open_project(path.clone(), cx);
             if let (Some(file), Some(project)) = (file, &this.project) {
                 let file = path.join(file);
-                project.update(cx, |p, cx| {
-                    p.open_file(file.canonicalize().unwrap_or(file), cx)
-                });
+                project.update(cx, |p, cx| p.open_file(file, None, cx));
+            }
+            if let Some(project) = &this.project {
+                for target in runs {
+                    let target = crate::project::RunTarget {
+                        label: target.clone(),
+                        args: vec![target],
+                    };
+                    project.update(cx, |p, cx| p.run(target, cx));
+                }
             }
         }
         this
@@ -72,7 +88,9 @@ impl Workspace {
 
     pub fn open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
-        self.project = Some(cx.new(|cx| ProjectView::new(path, cx)));
+        let view = cx.new(|cx| ProjectView::new(path, cx));
+        self._observe = Some(cx.observe(&view, |_, _, cx| cx.notify()));
+        self.project = Some(view);
         cx.notify();
     }
 
@@ -108,11 +126,23 @@ impl Workspace {
         }
     }
 
+    fn rerun(&mut self, _: &Rerun, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = &self.project {
+            project.update(cx, |p, cx| p.rerun(cx));
+        }
+    }
+
+    fn stop_run(&mut self, _: &StopRun, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = &self.project {
+            project.update(cx, |p, cx| p.stop(cx));
+        }
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
         let is_dark = cx.app_theme().kind == ThemeKind::Dark;
         let title: SharedString = match &self.project {
-            Some(p) => project_name(p.read(cx).root()).into(),
+            Some(p) => project_name(p.read(cx).project().read(cx).root()).into(),
             None => "Pytrine".into(),
         };
         div()
@@ -163,32 +193,96 @@ impl Workspace {
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let (left, right): (SharedString, SharedString) = match &self.project {
-            Some(p) => {
-                let p = p.read(cx);
-                let count = match p.file_count() {
-                    Some(n) => format!("{n} files"),
-                    None => "Scanning…".into(),
-                };
-                (p.root().display().to_string().into(), count.into())
-            }
-            None => ("No project".into(), "".into()),
-        };
-        div()
+        let bar = div()
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
-            .justify_between()
-            .h(px(24.))
-            .px_3()
+            .gap_3()
+            .h(px(26.))
+            .px_2()
             .text_xs()
             .text_color(colors.text_muted)
             .bg(colors.bar)
             .border_t_1()
-            .border_color(colors.border)
-            .child(left)
-            .child(right)
+            .border_color(colors.border);
+        let Some(view) = &self.project else {
+            return bar.child("No project");
+        };
+        let project_entity = view.read(cx).project().clone();
+        let project = project_entity.read(cx);
+
+        let (interp_label, interp_color): (SharedString, Hsla) = match project.interpreter() {
+            _ if project.is_detecting_interpreters() => {
+                ("Detecting Python…".into(), colors.text_muted)
+            }
+            None => ("No Python interpreter".into(), colors.status_failed),
+            Some(i) => match &i.pytest_version {
+                Some(v) => (
+                    format!("{} · pytest {v}", i.label()).into(),
+                    colors.text_muted,
+                ),
+                None => (
+                    format!("{} · pytest not installed", i.label()).into(),
+                    colors.status_error,
+                ),
+            },
+        };
+        let menu_project = project_entity.clone();
+        let interpreter = Button::new("interpreter")
+            .ghost()
+            .xsmall()
+            .label(interp_label)
+            .text_color(interp_color)
+            .tooltip("Python interpreter used to run tests")
+            .dropdown_menu(move |mut menu, _, cx| {
+                let project = menu_project.read(cx);
+                let selected = project.interpreter_index();
+                for (ix, interp) in project.interpreters().iter().enumerate() {
+                    let pytest = match &interp.pytest_version {
+                        Some(v) => format!("pytest {v}"),
+                        None => "no pytest".into(),
+                    };
+                    let label = format!(
+                        "{}  —  {}  ({pytest})",
+                        interp.label(),
+                        interp.path.display()
+                    );
+                    let p = menu_project.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(selected == Some(ix))
+                            .on_click(move |_, _, cx| {
+                                p.update(cx, |p, cx| p.select_interpreter(ix, cx))
+                            }),
+                    );
+                }
+                let p = menu_project.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Detect interpreters again")
+                        .on_click(move |_, _, cx| p.update(cx, |p, cx| p.detect_interpreters(cx))),
+                )
+            });
+
+        let tests: SharedString = match project.tree() {
+            None => "Scanning…".into(),
+            Some(_) => match project.test_count() {
+                1 => "1 test found".into(),
+                n => format!("{n} tests found").into(),
+            },
+        };
+        let files: SharedString = project
+            .file_count()
+            .map(|n| format!("{n} files"))
+            .unwrap_or_default()
+            .into();
+        let root: SharedString = project.root().display().to_string().into();
+
+        bar.child(interpreter)
+            .child(tests)
+            .child(div().flex_1())
+            .child(root)
+            .child(files)
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -242,6 +336,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prompt_open_project))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::rerun))
+            .on_action(cx.listener(Self::stop_run))
             .size_full()
             .flex()
             .flex_col()
