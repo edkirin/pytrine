@@ -123,3 +123,14 @@ pub fn ansi_highlight(style: &AnsiStyle, theme: &Theme) -> HighlightStyle {
         ..Default::default()
     }
 }
+
+/// Formats a duration per the appearance settings.
+pub fn duration_text(seconds: f64, cx: &gpui_kit::App) -> String {
+    match crate::settings_store::AppSettings::get(cx)
+        .appearance
+        .duration_format
+    {
+        pytrine_core::DurationFormat::Long => pytrine_runner::format_duration(seconds),
+        pytrine_core::DurationFormat::Short => pytrine_runner::format_duration_short(seconds),
+    }
+}

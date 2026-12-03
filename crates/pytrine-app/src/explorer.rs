@@ -28,6 +28,8 @@ pub struct Explorer {
     project: Entity<Project>,
     tree: Entity<TreeState>,
     tree_revision: u64,
+    /// `explorer.only_tests` the items were built with.
+    only_tests: bool,
     /// Expanded folders; kept here so they survive rescans and restarts.
     expanded: HashSet<PathBuf>,
     /// Selected item; restored after rescans.
@@ -72,6 +74,7 @@ impl Explorer {
             project,
             tree,
             tree_revision: 0,
+            only_tests: false,
             expanded: state.expanded.iter().cloned().collect(),
             selected: state.selected.clone(),
             _subscriptions: subscriptions,
@@ -96,15 +99,19 @@ impl Explorer {
     /// expanded folders and the selection.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
-        if project.tree_revision() != self.tree_revision
+        let only_tests = project.settings().explorer.only_tests;
+        if (project.tree_revision() != self.tree_revision || only_tests != self.only_tests)
             && let Some(root) = project.tree().cloned()
         {
             let first = self.tree_revision == 0;
             self.tree_revision = project.tree_revision();
+            self.only_tests = only_tests;
+            let keep = |node: &FsNode| !only_tests || project.has_tests(&node.path);
             let items: Vec<TreeItem> = root
                 .children()
                 .iter()
-                .map(|node| to_tree_item(node, &self.expanded))
+                .filter(|node| keep(node))
+                .map(|node| to_tree_item(node, &self.expanded, &keep))
                 .collect();
             let selected = self
                 .selected
@@ -126,14 +133,19 @@ impl Explorer {
     }
 }
 
-fn to_tree_item(node: &FsNode, expanded: &HashSet<PathBuf>) -> TreeItem {
+fn to_tree_item(
+    node: &FsNode,
+    expanded: &HashSet<PathBuf>,
+    keep: &dyn Fn(&FsNode) -> bool,
+) -> TreeItem {
     let id: SharedString = node.path.to_string_lossy().into_owned().into();
     TreeItem::new(id, node.name.clone())
         .expanded(expanded.contains(&node.path))
         .children(
             node.children()
                 .iter()
-                .map(|child| to_tree_item(child, expanded)),
+                .filter(|child| keep(child))
+                .map(|child| to_tree_item(child, expanded, keep)),
         )
 }
 
@@ -255,7 +267,7 @@ impl Render for Explorer {
                 });
                 let view = view.clone();
                 ListItem::new(ix)
-                    .h(px(24.))
+                    .h(cx.app_theme().metrics.row)
                     .pl(px(8. + 14. * entry.depth() as f32))
                     .child(
                         div()
@@ -308,6 +320,20 @@ impl Render for Explorer {
                     PopupMenuItem::new("Copy pytest node id").on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(node_id.clone()))
                     }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in external editor")
+                        .icon(Icon::new(ExtraIcon::SquareArrowOutUpRight))
+                        .disabled(path.is_dir())
+                        .on_click({
+                            let path = path.clone();
+                            let project = menu_project.clone();
+                            move |_, window, cx| {
+                                let command =
+                                    project.read(cx).settings().editor.external_editor.clone();
+                                crate::external::open_in_editor(&command, &path, 1, window, cx);
+                            }
+                        }),
                 )
                 .item(PopupMenuItem::new("Reveal in file manager").on_click({
                     let path = path.clone();

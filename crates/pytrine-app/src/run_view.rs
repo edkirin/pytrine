@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
@@ -15,18 +15,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pytrine_core::{NotifyWhen, WatchMode};
 use pytrine_runner::{
-    NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel, RunRequest, RunState,
-    StyledLine, TestStatus, Workers, find_links, format_duration,
+    Comparison, History, NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel,
+    RunRecord, RunRequest, RunState, StyledLine, TestStatus, Workers, compare, find_links,
+    format_duration,
 };
 
 use crate::assets::ExtraIcon;
-use crate::project::{Project, RunTarget, UvSync};
+use crate::project::{Project, ProjectEvent, RunTarget, UvSync};
+use crate::settings_store::AppSettings;
 use crate::text_selection::{Selection, TextPos};
 use crate::theme::{ActiveTheme as _, Theme};
-use crate::ui::{ansi_highlight, status_icon, status_label};
+use crate::ui::{ansi_highlight, duration_text, status_icon, status_label};
 
-const ROW_HEIGHT: f32 = 22.;
 const MAX_BATCH: usize = 512;
 
 actions!(run_output, [CopyOutput, SelectAllOutput]);
@@ -37,6 +39,8 @@ pub const OUTPUT_CONTEXT: &str = "RunOutput";
 pub enum RunViewEvent {
     /// Open a source file at a zero-based line.
     OpenLocation { path: PathBuf, line: usize },
+    /// Show the run history, preselecting this run if it was saved.
+    ShowHistory { run_id: u64 },
 }
 
 /// Output composed for one selected test.
@@ -79,6 +83,24 @@ pub struct RunView {
     _ticker: Option<Task<()>>,
     /// Repaints when the project changes (interpreter, worker count).
     _observe_project: Subscription,
+    /// File changes, for watch mode.
+    _project_events: Subscription,
+    /// pytest target arguments of the current run: the target's, or failed
+    /// tests / changed files in watch mode.
+    run_args: Vec<String>,
+    /// Watch mode: run again when Python files change.
+    watch: bool,
+    watch_mode: WatchMode,
+    /// Files changed while a run was going (watch mode); handled at its end.
+    pending_watch: Option<Vec<PathBuf>>,
+    /// Start time (ms since the epoch); the run's id in the history.
+    run_id: u64,
+    /// Shown from the history rather than run here.
+    from_history: bool,
+    /// Differences from the previous run with the same arguments.
+    comparison: Option<Comparison>,
+    /// Kills the process when Stop does not end it in time.
+    _kill_timer: Option<Task<()>>,
     /// Source link under the last right click in the output, for its menu.
     context_link: Option<LinkPaths>,
     /// The last press in the output was not a left click, so link text must
@@ -90,8 +112,21 @@ impl EventEmitter<RunViewEvent> for RunView {}
 
 impl RunView {
     pub fn new(project: Entity<Project>, target: RunTarget, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::build(project, target, cx);
+        this.start(cx);
+        this
+    }
+
+    fn build(project: Entity<Project>, target: RunTarget, cx: &mut Context<Self>) -> Self {
         let observe_project = cx.observe(&project, |_, _, cx| cx.notify());
-        let mut this = Self {
+        let project_events = cx.subscribe(&project, |this, _, event, cx| {
+            if let ProjectEvent::FilesChanged(paths) = event {
+                this.files_changed(paths, cx);
+            }
+        });
+        let watch_mode = project.read(cx).settings().runner.watch_mode;
+        let run_args = target.args.clone();
+        Self {
             project,
             target,
             model: RunModel::new(),
@@ -120,11 +155,88 @@ impl RunView {
             _task: None,
             _ticker: None,
             _observe_project: observe_project,
+            _project_events: project_events,
+            run_args,
+            watch: false,
+            watch_mode,
+            pending_watch: None,
+            run_id: now_ms(),
+            from_history: false,
+            comparison: None,
+            _kill_timer: None,
             context_link: None,
             suppress_link_click: false,
+        }
+    }
+
+    /// A read-only view of a run from the history (no output is stored).
+    pub fn from_record(
+        project: Entity<Project>,
+        record: RunRecord,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let target = RunTarget {
+            label: record.label.clone(),
+            args: record.args.clone(),
         };
-        this.start(cx);
+        let mut this = Self::build(project, target, cx);
+        this.model = record.to_model();
+        this.run_id = record.id;
+        this.from_history = true;
+        this.interrupted = record.interrupted;
+        this.output = OutputBuffer::from_text(&format!(
+            "Run from {} — captured output is not kept in the history.\n\
+             Select a test to see its traceback.\n",
+            format_time(record.id)
+        ));
+        this.rows_dirty = true;
         this
+    }
+
+    pub fn toggle_watch(&mut self, cx: &mut Context<Self>) {
+        self.watch = !self.watch;
+        self.pending_watch = None;
+        cx.notify();
+    }
+
+    /// Watch mode: run again after Python files changed.
+    fn files_changed(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if !self.watch {
+            return;
+        }
+        let python: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "py"))
+            .cloned()
+            .collect();
+        if python.is_empty() {
+            return;
+        }
+        if self.is_running() {
+            self.pending_watch
+                .get_or_insert_with(Vec::new)
+                .extend(python);
+            return;
+        }
+        let args = match self.watch_mode {
+            WatchMode::All => None,
+            WatchMode::Failed => Some(self.model.failed_nodeids()),
+            WatchMode::Changed => {
+                let project = self.project.read(cx);
+                let mut ids: Vec<String> = python
+                    .iter()
+                    .filter(|p| project.tests_in(p).is_some())
+                    .map(|p| project.node_id(p))
+                    .collect();
+                ids.sort();
+                ids.dedup();
+                Some(ids)
+            }
+        }
+        .filter(|args| !args.is_empty())
+        .unwrap_or_else(|| self.target.args.clone());
+        log::info!("watch: {} file(s) changed, running {args:?}", python.len());
+        self.start_with(args, cx);
     }
 
     pub fn target(&self) -> &RunTarget {
@@ -163,10 +275,26 @@ impl RunView {
         self.started = Instant::now();
         self.syncing = false;
         self._ticker = None;
+        self._kill_timer = None;
+        self.run_id = now_ms();
+        self.from_history = false;
+        self.comparison = None;
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.start_with(self.target.args.clone(), cx);
+    }
+
+    fn start_with(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+        if let Some(handle) = self.handle.take() {
+            handle.kill();
+        }
+        self._task = None;
         self.reset();
+        let max_lines = self.project.read(cx).settings().runner.max_output_lines;
+        self.output = OutputBuffer::new(max_lines.max(1000) as usize);
+        self.run_args = args;
+        self.pending_watch = None;
         self.synced = false;
         self.begin(cx);
     }
@@ -292,7 +420,11 @@ impl RunView {
             return;
         };
         let mut args = project.parallel_args();
-        args.extend(self.target.args.iter().cloned());
+        match pytrine_core::command::split_words(&project.settings().python.pytest_args) {
+            Ok(extra) => args.extend(extra),
+            Err(err) => log::warn!("ignoring the extra pytest arguments: {err}"),
+        }
+        args.extend(self.run_args.iter().cloned());
         let request = RunRequest {
             python: interpreter.path.clone(),
             cwd: project.root().clone(),
@@ -384,9 +516,13 @@ impl RunView {
             self.interrupted = self.handle.as_ref().is_some_and(|h| h.was_interrupted());
             self.model.finish(code);
             self.handle = None;
+            self._kill_timer = None;
             self.rows_dirty = true;
-            self.select_first_failure();
-            log::info!("run {:?} finished: {}", self.target.args, self.summary().1);
+            if self.project.read(cx).settings().runner.focus_failure {
+                self.select_first_failure();
+            }
+            log::info!("run {:?} finished: {}", self.run_args, self.summary().1);
+            self.finished(cx);
         }
         let changes = self.model.take_changes();
         if !changes.is_empty()
@@ -399,6 +535,79 @@ impl RunView {
             self.output_scroll.scroll_to_bottom();
         }
         cx.notify();
+    }
+
+    /// After a run: save it to the history, compare it with the previous
+    /// run, notify, and start a pending watch run.
+    fn finished(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let settings = project.settings().clone();
+        let root = project.root().clone();
+        if !self.model.is_empty() {
+            let label = if self.run_args == self.target.args {
+                self.target.label.clone()
+            } else {
+                format!("{} (partial)", self.base_label())
+            };
+            let record = RunRecord::from_model(
+                self.run_id,
+                label,
+                self.run_args.clone(),
+                self.interrupted,
+                &self.model,
+            );
+            let limit = settings.runner.history_limit as usize;
+            let task = cx.background_spawn(async move {
+                let history = History::for_project(&root)?;
+                let previous = history.previous(&record.args, record.id);
+                if let Err(err) = history.save(&record, limit) {
+                    log::warn!("cannot save run history: {err:#}");
+                }
+                previous.map(|prev| compare(&prev, &record))
+            });
+            let run_id = self.run_id;
+            cx.spawn(async move |this, cx| {
+                let comparison = task.await;
+                this.update(cx, |this, cx| {
+                    if this.run_id == run_id {
+                        this.comparison = comparison;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.notify_finished(&settings, cx);
+        if let Some(paths) = self.pending_watch.take() {
+            self.files_changed(&paths, cx);
+        }
+    }
+
+    fn notify_finished(&self, settings: &pytrine_core::Settings, cx: &App) {
+        let n = &AppSettings::get(cx).notifications;
+        let _ = settings;
+        let counts = self.model.counts();
+        let failed = counts.get(TestStatus::Failed) + counts.get(TestStatus::Error) > 0
+            || self.error.is_some();
+        let wanted = match n.when {
+            NotifyWhen::Never => false,
+            NotifyWhen::Always => true,
+            NotifyWhen::Unfocused => cx.active_window().is_none(),
+        };
+        if !wanted || (n.only_failures && !failed) || self.interrupted {
+            return;
+        }
+        let project = crate::explorer::project_name(self.project.read(cx).root());
+        let summary = if failed {
+            format!("Tests failed — {project}")
+        } else {
+            format!("Tests passed — {project}")
+        };
+        crate::external::desktop_notification(
+            summary,
+            format!("{}\n{}", self.target.label, self.summary().1),
+        );
     }
 
     fn select_first_failure(&mut self) {
@@ -446,9 +655,24 @@ impl RunView {
         }
     }
 
+    /// Interrupts the run; a second call kills it, and so does the kill
+    /// timeout from the settings.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.handle {
             handle.stop();
+            let timeout = self.project.read(cx).settings().runner.kill_timeout_ms;
+            if timeout > 0 && self._kill_timer.is_none() {
+                let handle = Arc::downgrade(handle);
+                self._kill_timer = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(timeout))
+                        .await;
+                    if let Some(handle) = handle.upgrade() {
+                        log::info!("run did not stop in {timeout} ms; killing it");
+                        handle.kill();
+                    }
+                }));
+            }
             cx.notify();
         }
     }
@@ -522,6 +746,54 @@ impl RunView {
             && let Some(path) = self.resolve(&path, cx)
         {
             cx.emit(RunViewEvent::OpenLocation { path, line });
+        }
+    }
+
+    /// Source location of a node: (absolute path, zero-based line).
+    fn node_location(&self, ix: usize, cx: &App) -> Option<(PathBuf, usize)> {
+        let node = self.model.node(ix);
+        let (path, line) = node.location.clone().or_else(|| match node.kind {
+            NodeKind::Module => Some((node.nodeid.clone(), 0)),
+            _ => None,
+        })?;
+        Some((self.resolve(&path, cx)?, line))
+    }
+
+    fn open_node_external(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.node_location(ix, cx) {
+            let command = self
+                .project
+                .read(cx)
+                .settings()
+                .editor
+                .external_editor
+                .clone();
+            crate::external::open_in_editor(&command, &path, line + 1, window, cx);
+        }
+    }
+
+    /// Opens the selected test (or the first failure) externally.
+    pub fn open_selected_external(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ix = if self.selected != RunModel::ROOT {
+            Some(self.selected)
+        } else {
+            self.model
+                .leaves()
+                .find(|&ix| self.model.node(ix).status.is_failure())
+        };
+        match ix.and_then(|ix| self.node_location(ix, cx)) {
+            Some((path, line)) => {
+                let command = self
+                    .project
+                    .read(cx)
+                    .settings()
+                    .editor
+                    .external_editor
+                    .clone();
+                crate::external::open_in_editor(&command, &path, line + 1, window, cx);
+                true
+            }
+            None => false,
         }
     }
 
@@ -691,7 +963,7 @@ impl RunView {
         let _ = window;
         let row = div()
             .id(("out-row", ix))
-            .h(px(18.))
+            .h(cx.app_theme().metrics.mono_line)
             .min_w_full()
             .flex()
             .items_center()
@@ -750,8 +1022,9 @@ impl RunView {
         let status = node.display_status();
         let selected = self.selected == ix;
         let finished = node.counts.finished() > 0 || (node.is_leaf() && status.is_finished());
-        let duration: Option<SharedString> =
-            finished.then(|| format_duration(node.duration).into());
+        let duration: Option<SharedString> = (finished
+            && AppSettings::get(cx).appearance.show_durations)
+            .then(|| duration_text(node.duration, cx).into());
         let name: SharedString = node.name.clone().into();
         let running = self.model.running_nodes().contains(&ix);
 
@@ -784,7 +1057,7 @@ impl RunView {
 
         div()
             .id(("row", ix))
-            .h(px(ROW_HEIGHT))
+            .h(cx.app_theme().metrics.row)
             .w_full()
             .flex()
             .flex_row()
@@ -853,6 +1126,19 @@ impl RunView {
                         }),
                     )
                     .item(
+                        PopupMenuItem::new("Open in external editor")
+                            .icon(Icon::new(ExtraIcon::SquareArrowOutUpRight))
+                            .on_click({
+                                let view = view.clone();
+                                move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.open_node_external(ix, window, cx)
+                                    })
+                                    .ok();
+                                }
+                            }),
+                    )
+                    .item(
                         PopupMenuItem::new("Copy pytest node id")
                             .icon(Icon::new(IconName::Copy))
                             .on_click(move |_, _, cx| {
@@ -909,6 +1195,70 @@ impl RunView {
                     .tooltip("Stop (click again to kill)")
                     .disabled(!running)
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            )
+            .child(sep())
+            .child(
+                Button::new("watch")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::Eye).text_color(if self.watch {
+                        colors.accent
+                    } else {
+                        colors.text_muted
+                    }))
+                    .selected(self.watch)
+                    .tooltip("Watch mode: run again when Python files change")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_watch(cx))),
+            )
+            .when(self.watch, |d| {
+                let label = match self.watch_mode {
+                    WatchMode::All => "all tests",
+                    WatchMode::Failed => "failed tests",
+                    WatchMode::Changed => "changed files",
+                };
+                let view = cx.entity().downgrade();
+                let current = self.watch_mode;
+                d.child(
+                    Button::new("watch-mode")
+                        .ghost()
+                        .small()
+                        .label(format!("Rerun: {label}"))
+                        .text_color(colors.text_muted)
+                        .tooltip("What watch mode runs after a change")
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (mode, text) in [
+                                (WatchMode::All, "All tests of this run"),
+                                (WatchMode::Failed, "Failed tests (all when none failed)"),
+                                (WatchMode::Changed, "Tests in changed files"),
+                            ] {
+                                let view = view.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(text).checked(mode == current).on_click(
+                                        move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.watch_mode = mode;
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
+            .child(
+                Button::new("history")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(ExtraIcon::ClockFading).text_color(colors.text_muted))
+                    .tooltip("Run history")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(RunViewEvent::ShowHistory {
+                            run_id: this.run_id,
+                        })
+                    })),
             )
             .child(sep())
             .child(
@@ -1076,6 +1426,30 @@ impl RunView {
         )
     }
 
+    /// `vs previous run: 2 new failures, 1 fixed`.
+    fn comparison_text(&self) -> Option<String> {
+        let c = self.comparison.as_ref().filter(|_| !self.is_running())?;
+        let mut parts = Vec::new();
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        if !c.newly_failed.is_empty() {
+            parts.push(plural(c.newly_failed.len(), "new failure", "new failures"));
+        }
+        if !c.fixed.is_empty() {
+            parts.push(format!("{} fixed", c.fixed.len()));
+        }
+        if !c.added.is_empty() {
+            parts.push(plural(c.added.len(), "new test", "new tests"));
+        }
+        if !c.removed.is_empty() {
+            parts.push(plural(c.removed.len(), "test gone", "tests gone"));
+        }
+        if parts.is_empty() {
+            return Some("· same as the previous run".into());
+        }
+        Some(format!("· vs previous run: {}", parts.join(", ")))
+    }
+
     fn render_summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
         let (status, text) = self.summary();
@@ -1110,7 +1484,10 @@ impl RunView {
                     .text_sm()
                     .text_color(colors.text)
                     .child(status_icon("summary-status", status, &colors))
-                    .child(text),
+                    .child(text)
+                    .when_some(self.comparison_text(), |d, text| {
+                        d.child(div().text_color(colors.text_muted).child(text))
+                    }),
             )
             .child(
                 div()
@@ -1251,7 +1628,8 @@ impl Render for RunView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
         let theme = cx.app_theme().clone();
-        let mono = cx.theme().mono_font_family.clone();
+        let metrics = cx.app_theme().metrics.clone();
+        let mono = metrics.mono_font.clone();
         self.refresh_rows();
         self.ensure_detail();
 
@@ -1297,7 +1675,7 @@ impl Render for RunView {
             .relative()
             .bg(colors.editor_background)
             .font_family(mono)
-            .text_size(px(12.5))
+            .text_size(metrics.mono_size)
             .text_color(theme.terminal.foreground)
             .child(
                 uniform_list(
@@ -1388,5 +1766,21 @@ impl Render for RunView {
                         .child(resizable_panel().child(right)),
                 ),
             )
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Local time of a run id (ms since the epoch), e.g. `Dec 3, 16:18:54`.
+pub fn format_time(ms: u64) -> String {
+    use chrono::TimeZone as _;
+    match chrono::Local.timestamp_millis_opt(ms as i64).single() {
+        Some(t) => t.format("%b %-d, %H:%M:%S").to_string(),
+        None => String::new(),
     }
 }

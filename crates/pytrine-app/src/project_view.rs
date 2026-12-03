@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pytrine_core::ProjectState;
+use pytrine_core::{ProjectState, SameTarget};
 use pytrine_runner::Workers;
 
 use gpui_kit::component::{
@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use crate::code_view::CodeView;
 use crate::explorer::{Explorer, ExplorerEvent};
+use crate::history_view::{HistoryEvent, HistoryView};
 use crate::project::{Project, ProjectEvent, RunTarget};
 use crate::run_view::{RunView, RunViewEvent};
 use crate::theme::ActiveTheme as _;
@@ -22,6 +23,7 @@ use crate::ui::status_icon;
 enum Tab {
     Code(Entity<CodeView>),
     Run(Entity<RunView>, #[allow(dead_code)] Subscription),
+    History(Entity<HistoryView>, #[allow(dead_code)] Subscription),
 }
 
 impl Tab {
@@ -29,6 +31,7 @@ impl Tab {
         match self {
             Tab::Code(v) => v.clone().into(),
             Tab::Run(v, _) => v.clone().into(),
+            Tab::History(v, _) => v.clone().into(),
         }
     }
 }
@@ -80,6 +83,15 @@ impl ProjectView {
             }),
             cx.subscribe(&project, |this, _, event, cx| match event {
                 ProjectEvent::RunRequested(target) => this.run(target.clone(), cx),
+                ProjectEvent::FilesChanged(paths) => {
+                    for tab in &this.tabs {
+                        if let Tab::Code(view) = tab
+                            && paths.contains(view.read(cx).path())
+                        {
+                            view.update(cx, |v, cx| v.reload(cx));
+                        }
+                    }
+                }
             }),
             cx.observe(&project, |this, project, cx| {
                 let project = project.read(cx);
@@ -125,7 +137,7 @@ impl ProjectView {
             .iter()
             .filter_map(|t| match t {
                 Tab::Code(v) => Some(v.read(cx).path().clone()),
-                Tab::Run(..) => None,
+                Tab::Run(..) | Tab::History(..) => None,
             })
             .collect();
         let active_file = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
@@ -181,38 +193,121 @@ impl ProjectView {
         cx.notify();
     }
 
-    /// Runs `target` in its tab, reusing a finished tab for the same target.
+    /// Runs `target`: in the tab of the same target (unless the settings
+    /// ask for a new tab per run), else in a new tab.
     pub fn run(&mut self, target: RunTarget, cx: &mut Context<Self>) {
-        let existing = self.tabs.iter().position(|t| match t {
-            Tab::Run(v, _) => v.read(cx).target().args == target.args,
-            _ => false,
-        });
-        let ix = match existing {
+        let reuse = self.project.read(cx).settings().runner.same_target == SameTarget::Replace;
+        let existing = reuse
+            .then(|| {
+                self.tabs.iter().position(|t| match t {
+                    Tab::Run(v, _) => {
+                        let v = v.read(cx);
+                        v.target().args == target.args && !v.is_running()
+                    }
+                    _ => false,
+                })
+            })
+            .flatten();
+        match existing {
             Some(ix) => {
                 if let Tab::Run(view, _) = &self.tabs[ix] {
                     view.update(cx, |v, cx| v.rerun(cx));
                 }
-                ix
+                self.activate_run_tab(ix, cx);
             }
             None => {
                 let project = self.project.clone();
                 let view = cx.new(|cx| RunView::new(project, target, cx));
-                let subscription = cx.subscribe(&view, |this, _, event, cx| match event {
-                    RunViewEvent::OpenLocation { path, line } => {
-                        this.open_file(path.clone(), Some(*line), cx)
-                    }
-                });
-                cx.observe(&view, |_, _, cx| cx.notify()).detach();
-                self.tabs.push(Tab::Run(view, subscription));
-                self.tabs.len() - 1
+                self.add_run_tab(view, cx);
             }
-        };
+        }
+    }
+
+    fn add_run_tab(&mut self, view: Entity<RunView>, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe(&view, |this, _, event, cx| match event {
+            RunViewEvent::OpenLocation { path, line } => {
+                this.open_file(path.clone(), Some(*line), cx)
+            }
+            RunViewEvent::ShowHistory { run_id } => this.show_history(Some(*run_id), cx),
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        self.tabs.push(Tab::Run(view, subscription));
+        self.activate_run_tab(self.tabs.len() - 1, cx);
+    }
+
+    fn activate_run_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Tab::Run(view, _) = &self.tabs[ix] {
             self.last_run = Some(view.downgrade());
         }
         self.active_tab = Some(ix);
         cx.emit(ProjectViewEvent::StateChanged);
         cx.notify();
+    }
+
+    /// Opens (or focuses and reloads) the history tab, selecting `run_id`.
+    pub fn show_history(&mut self, run_id: Option<u64>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| matches!(t, Tab::History(..))) {
+            if let Tab::History(view, _) = &self.tabs[ix] {
+                view.update(cx, |v, cx| v.refresh(run_id, cx));
+            }
+            self.active_tab = Some(ix);
+            cx.notify();
+            return;
+        }
+        let project = self.project.clone();
+        let view = cx.new(|cx| HistoryView::new(project, run_id, cx));
+        let subscription = cx.subscribe(&view, |this, _, event, cx| match event {
+            HistoryEvent::OpenRun(record) => {
+                let project = this.project.clone();
+                let record = (**record).clone();
+                let view = cx.new(|cx| RunView::from_record(project, record, cx));
+                this.add_run_tab(view, cx);
+            }
+            HistoryEvent::OpenLocation { path, line } => {
+                this.open_file(path.clone(), Some(*line), cx)
+            }
+            HistoryEvent::Run(target) => this.run(target.clone(), cx),
+        });
+        self.tabs.push(Tab::History(view, subscription));
+        self.active_tab = Some(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    pub fn rerun_failed(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.current_run() {
+            view.update(cx, |v, cx| v.rerun_failed(cx));
+        }
+    }
+
+    pub fn toggle_watch(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.current_run() {
+            view.update(cx, |v, cx| v.toggle_watch(cx));
+        }
+    }
+
+    /// Opens the active preview's file, or the selected test of the active
+    /// run, in the external editor.
+    pub fn open_in_external_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = self
+            .project
+            .read(cx)
+            .settings()
+            .editor
+            .external_editor
+            .clone();
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => {
+                let (path, line) = {
+                    let v = view.read(cx);
+                    (v.path().clone(), v.current_line() + 1)
+                };
+                crate::external::open_in_editor(&command, &path, line, window, cx);
+            }
+            Some(Tab::Run(view, _)) => {
+                view.update(cx, |v, cx| v.open_selected_external(window, cx));
+            }
+            _ => {}
+        }
     }
 
     /// The active run tab, else the run tab used last (if still open).
@@ -315,6 +410,13 @@ impl ProjectView {
                         .into_any_element();
                     (icon, view.title(), view.target().args.join(" ").into())
                 }
+                Tab::History(..) => (
+                    Icon::new(crate::assets::ExtraIcon::ClockFading)
+                        .text_color(colors.text_muted)
+                        .into_any_element(),
+                    "Run history".into(),
+                    "Previous runs of this project".into(),
+                ),
             };
             bar = bar.child(
                 div()

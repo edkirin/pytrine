@@ -74,9 +74,18 @@ pub struct Session {
     pub active_project: Option<usize>,
     /// UI state per project root, kept also for closed projects.
     pub project_states: BTreeMap<PathBuf, ProjectState>,
+    /// Recently opened projects, most recent first.
+    pub recent_projects: Vec<PathBuf>,
 }
 
 impl Session {
+    /// Moves `path` to the front of the recent projects, keeping `limit`.
+    pub fn add_recent(&mut self, path: PathBuf, limit: usize) {
+        self.recent_projects.retain(|p| *p != path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(limit);
+    }
+
     pub fn default_path() -> Option<PathBuf> {
         directories::ProjectDirs::from("", "", "pytrine")
             .map(|dirs| dirs.data_local_dir().join("session.toml"))
@@ -126,6 +135,9 @@ impl Session {
             self.window = None;
         }
         self.project_states.retain(|root, _| root.is_dir());
+        let mut seen_recent = std::collections::HashSet::new();
+        self.recent_projects
+            .retain(|p| p.is_dir() && seen_recent.insert(p.clone()));
         let active = self
             .active_project
             .and_then(|ix| self.projects.get(ix).cloned());
@@ -174,6 +186,7 @@ mod tests {
                 },
             )]
             .into(),
+            recent_projects: Vec::new(),
         };
         session.save_to(&path).unwrap();
         assert_eq!(Session::load_from(&path).unwrap(), session);
@@ -201,11 +214,17 @@ mod tests {
                 (dir.path().join("gone"), ProjectState::default()),
             ]
             .into(),
+            recent_projects: Vec::new(),
         };
         session.sanitize();
         assert_eq!(session.window, None);
-        assert_eq!(session.projects, [a.clone(), b]);
+        assert_eq!(session.projects, [a.clone(), b.clone()]);
         assert_eq!(session.active_project, Some(1));
         assert_eq!(session.project_states.keys().collect::<Vec<_>>(), [&a]);
+
+        session.add_recent(b.clone(), 2);
+        session.add_recent(a.clone(), 2);
+        session.add_recent(b.clone(), 2);
+        assert_eq!(session.recent_projects, [b.clone(), a.clone()]);
     }
 }

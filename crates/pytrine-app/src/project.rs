@@ -5,12 +5,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::*;
-use pytrine_core::{ExplorerOptions, FsNode, FsNodeKind, scan_project};
+use pytrine_core::{ExplorerOptions, FsNode, FsNodeKind, HiddenNames, Settings, scan_project};
 use pytrine_discovery::{Matchers, StaticTest, node_path, parse_file, read_config};
 use pytrine_python::Interpreter;
 use pytrine_runner::{Counts, LeafResult, TestStatus, Workers};
+
+use crate::settings_store::AppSettings;
+use crate::watcher::{FsChange, FsWatcher, tree_dirs};
 
 /// What a run executes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,8 @@ pub struct UvSync {
 
 pub enum ProjectEvent {
     RunRequested(RunTarget),
+    /// Files changed on disk (after debouncing); hidden paths excluded.
+    FilesChanged(Arc<Vec<PathBuf>>),
 }
 
 /// Failure marker for a source line.
@@ -70,6 +76,12 @@ pub struct Project {
     aggregates: HashMap<String, Counts>,
     /// Lines where tests last failed, per absolute file path.
     failures: HashMap<PathBuf, Vec<LineFailure>>,
+    /// The project layer `.pytrine/settings.toml`.
+    overrides: toml::Table,
+    /// Effective settings for this project.
+    settings: Settings,
+    watcher: Option<FsWatcher>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ProjectEvent> for Project {}
@@ -104,6 +116,37 @@ impl Project {
             .then(|| pytrine_python::find_on_path("uv"))
             .flatten();
         let matchers = Matchers::new(&read_config(&root));
+        let overrides = load_overrides(&root);
+        let settings = Settings::resolve(AppSettings::table(cx), Some(&overrides));
+        let (tx, rx) = async_channel::unbounded();
+        let watcher = FsWatcher::new(tx)
+            .map_err(|err| log::warn!("file watching is off: {err}"))
+            .ok();
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv().await {
+                let Ok(debounce) = this.read_with(cx, |p, _| p.settings.runner.watch_debounce_ms)
+                else {
+                    break;
+                };
+                cx.background_executor()
+                    .timer(Duration::from_millis(debounce.max(20)))
+                    .await;
+                let mut changes = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    changes.push(next);
+                }
+                if this
+                    .update(cx, |p, cx| p.handle_fs_changes(changes, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let subscriptions = vec![cx.observe_global::<AppSettings>(|this, cx| {
+            this.resolve_settings(cx);
+        })];
         let mut this = Self {
             root,
             tree: None,
@@ -122,6 +165,10 @@ impl Project {
             results: HashMap::new(),
             aggregates: HashMap::new(),
             failures: HashMap::new(),
+            overrides,
+            settings,
+            watcher,
+            _subscriptions: subscriptions,
         };
         this.rescan(cx);
         this.detect_interpreters(cx);
@@ -130,6 +177,118 @@ impl Project {
 
     pub fn root(&self) -> &PathBuf {
         &self.root
+    }
+
+    /// Effective settings (global, overlaid with this project's file).
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The project settings layer (`.pytrine/settings.toml`).
+    pub fn overrides(&self) -> &toml::Table {
+        &self.overrides
+    }
+
+    /// Replaces the project layer, saving it when `save`.
+    pub fn set_overrides(&mut self, table: toml::Table, save: bool, cx: &mut Context<Self>) {
+        if save && let Err(err) = Settings::save_table(&Settings::project_path(&self.root), &table)
+        {
+            log::warn!("cannot save project settings: {err:#}");
+        }
+        self.overrides = table;
+        self.resolve_settings(cx);
+    }
+
+    fn resolve_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::resolve(AppSettings::table(cx), Some(&self.overrides));
+        if settings == self.settings {
+            return;
+        }
+        let old = std::mem::replace(&mut self.settings, settings);
+        if old.explorer != self.settings.explorer {
+            self.rescan(cx);
+        }
+        if old.python.interpreter != self.settings.python.interpreter {
+            self.detect_interpreters(cx);
+        }
+        cx.notify();
+    }
+
+    /// Handles debounced file system changes: rescans after structural
+    /// changes, re-parses changed files otherwise, reloads the project
+    /// settings file, and tells views about the changed paths.
+    fn handle_fs_changes(&mut self, changes: Vec<FsChange>, cx: &mut Context<Self>) {
+        let hidden = HiddenNames::new(&self.settings.explorer.hidden).ok();
+        let junk = |p: &Path| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            name.ends_with(".pyc")
+                || name.ends_with(".swp")
+                || name.ends_with('~')
+                || name.starts_with(".#")
+                || name == "4913"
+        };
+        let settings_file = Settings::project_path(&self.root);
+        let mut structural = false;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut settings_changed = false;
+        for change in changes {
+            for path in change.paths {
+                if path == settings_file {
+                    settings_changed = true;
+                    continue;
+                }
+                if junk(&path) || hidden.as_ref().is_some_and(|h| h.hides(&self.root, &path)) {
+                    continue;
+                }
+                structural |= change.structural;
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        // A new `.pytrine/` is only watched after the rescan, so check the
+        // file on structural changes too.
+        if settings_changed || structural {
+            let table = load_overrides(&self.root);
+            if table != self.overrides {
+                log::info!("project settings changed; reloading");
+                self.set_overrides(table, false, cx);
+            }
+        }
+        if paths.is_empty() {
+            return;
+        }
+        log::info!(
+            "{} file(s) changed{}",
+            paths.len(),
+            if structural { " (structure)" } else { "" }
+        );
+        if structural {
+            self.rescan(cx);
+        } else {
+            self.reparse(&paths, cx);
+        }
+        cx.emit(ProjectEvent::FilesChanged(Arc::new(paths)));
+    }
+
+    /// Re-parses the tests of `paths` only.
+    fn reparse(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let mut tests = self.tests.clone();
+        for path in paths {
+            match parse_file(path, &self.matchers) {
+                Some(t) => {
+                    tests.insert(path.clone(), Arc::new(t));
+                }
+                None => {
+                    tests.remove(path);
+                }
+            }
+        }
+        self.set_tests(tests);
+        cx.notify();
     }
 
     pub fn tree(&self) -> Option<&Arc<FsNode>> {
@@ -194,6 +353,9 @@ impl Project {
     /// environment the tests use: the selected interpreter lives in the uv
     /// project environment, or that environment does not exist yet.
     pub fn uv_sync_plan(&self) -> Option<UvSync> {
+        if !self.settings.python.uv_sync {
+            return None;
+        }
         let uv = self.uv.clone()?;
         let env = self.uv_environment();
         if !env.exists() {
@@ -259,7 +421,12 @@ impl Project {
     pub fn detect_interpreters(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         self.detecting_interpreters = true;
-        let task = cx.background_spawn(async move { pytrine_python::detect(&root) });
+        let configured = Some(self.settings.python.interpreter.trim())
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        let task = cx.background_spawn(async move {
+            pytrine_python::detect_with(&root, configured.as_deref())
+        });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
@@ -271,7 +438,21 @@ impl Project {
                     .or_else(|| this.restore_interpreter.take());
                 let kept = previous.and_then(|path| found.iter().position(|i| i.path == path));
                 this.interpreter_chosen = kept.is_some();
-                this.interpreter = kept.or_else(|| pytrine_python::preferred(&found));
+                // Else the configured default interpreter, else the best guess.
+                let configured = Some(this.settings.python.interpreter.trim())
+                    .filter(|p| !p.is_empty())
+                    .map(|p| this.root.join(p))
+                    .and_then(|path| {
+                        found.iter().position(|i| i.path == path).or_else(|| {
+                            let canonical = path.canonicalize().ok()?;
+                            found
+                                .iter()
+                                .position(|i| i.path.canonicalize().ok() == Some(canonical.clone()))
+                        })
+                    });
+                this.interpreter = kept
+                    .or(configured)
+                    .or_else(|| pytrine_python::preferred(&found));
                 this.interpreters = found;
                 this.detecting_interpreters = false;
                 cx.notify();
@@ -285,8 +466,12 @@ impl Project {
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let matchers = self.matchers.clone();
+        let options = ExplorerOptions {
+            hidden_patterns: self.settings.explorer.hidden.clone(),
+            respect_gitignore: self.settings.explorer.respect_gitignore,
+        };
         let task = cx.background_spawn(async move {
-            let tree = scan_project(&root, &ExplorerOptions::default())?;
+            let tree = scan_project(&root, &options)?;
             let mut files = Vec::new();
             collect_files(&tree, &mut files);
             let tests = parse_all(&files, &matchers);
@@ -297,6 +482,15 @@ impl Project {
             this.update(cx, |this, cx| {
                 match result {
                     Ok((tree, tests)) => {
+                        if let Some(watcher) = &mut this.watcher {
+                            let mut dirs = HashSet::new();
+                            tree_dirs(&tree, &mut dirs);
+                            let pytrine_dir = this.root.join(".pytrine");
+                            if pytrine_dir.is_dir() {
+                                dirs.insert(pytrine_dir);
+                            }
+                            watcher.set_dirs(dirs);
+                        }
                         this.tree = Some(Arc::new(tree));
                         this.tree_revision += 1;
                         this.scan_error = None;
@@ -491,6 +685,13 @@ fn aggregate(root: &Path, results: &HashMap<String, TestStatus>) -> HashMap<Stri
         }
     }
     aggregates
+}
+
+fn load_overrides(root: &Path) -> toml::Table {
+    Settings::load_table(&Settings::project_path(root)).unwrap_or_else(|err| {
+        log::warn!("{err:#}");
+        toml::Table::new()
+    })
 }
 
 fn collect_files(node: &FsNode, out: &mut Vec<PathBuf>) {

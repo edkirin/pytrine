@@ -8,8 +8,11 @@
 //! widgets (tree rows, scrollbars, buttons, resize handles) match.
 
 use gpui_kit::component::theme::{Theme as ComponentTheme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba};
-use pytrine_core::ThemeKind;
+use std::sync::OnceLock;
+
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, px};
+use pytrine_core::settings::Appearance;
+use pytrine_core::{Density, ThemeKind};
 
 fn hex(rgb: u32) -> Hsla {
     Rgba {
@@ -104,6 +107,44 @@ pub struct Theme {
     pub colors: ThemeColors,
     pub syntax: SyntaxColors,
     pub terminal: TerminalColors,
+    pub metrics: Metrics,
+}
+
+/// Font sizes and row heights derived from the appearance settings.
+#[derive(Debug, Clone)]
+pub struct Metrics {
+    pub mono_font: SharedString,
+    pub mono_size: Pixels,
+    /// Height of a line in the preview and the output.
+    pub mono_line: Pixels,
+    /// Height of a row in the explorer and the result tree.
+    pub row: Pixels,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self::from_appearance(&Appearance::default(), "monospace".into())
+    }
+}
+
+impl Metrics {
+    fn from_appearance(a: &Appearance, default_mono: SharedString) -> Self {
+        let mono_size = a.mono_font_size.clamp(6.0, 48.0);
+        let line = (mono_size * a.line_height.clamp(1.0, 3.0)).round();
+        Self {
+            mono_font: if a.mono_font.trim().is_empty() {
+                default_mono
+            } else {
+                a.mono_font.trim().to_string().into()
+            },
+            mono_size: px(mono_size),
+            mono_line: px(line),
+            row: match a.density {
+                Density::Compact => px(20.),
+                Density::Comfortable => px(24.),
+            },
+        }
+    }
 }
 
 impl Global for Theme {}
@@ -166,6 +207,7 @@ impl Theme {
                 operator: hex(0xbcbec4),
                 punctuation: hex(0xbcbec4),
             },
+            metrics: Metrics::default(),
             terminal: TerminalColors {
                 foreground: hex(0xbcbec4),
                 ansi: [
@@ -240,6 +282,7 @@ impl Theme {
                 operator: hex(0x080808),
                 punctuation: hex(0x080808),
             },
+            metrics: Metrics::default(),
             terminal: TerminalColors {
                 foreground: hex(0x080808),
                 ansi: [
@@ -280,10 +323,24 @@ impl ActiveTheme for App {
     }
 }
 
-/// Makes `kind` the active theme and refreshes every window.
-pub fn apply(kind: ThemeKind, cx: &mut App) {
-    let theme = Theme::new(kind);
+/// Applies the appearance settings (palette, fonts, density) and refreshes
+/// every window.
+pub fn apply(appearance: &Appearance, cx: &mut App) {
+    let mut theme = Theme::new(appearance.theme);
     sync_component_theme(&theme, cx);
+    // The platform's monospace font, as gpui-component picked it.
+    static DEFAULT_MONO: OnceLock<SharedString> = OnceLock::new();
+    let default_mono = DEFAULT_MONO
+        .get_or_init(|| ComponentTheme::global(cx).mono_font_family.clone())
+        .clone();
+    theme.metrics = Metrics::from_appearance(appearance, default_mono);
+    let ui_size = px(appearance.ui_font_size.clamp(8.0, 32.0));
+    let metrics = theme.metrics.clone();
+    ComponentTheme::update(cx, |t| {
+        t.font_size = ui_size;
+        t.mono_font_family = metrics.mono_font.clone();
+        t.mono_font_size = metrics.mono_size;
+    });
     cx.set_global(theme);
     cx.refresh_windows();
 }

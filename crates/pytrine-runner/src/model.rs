@@ -526,6 +526,19 @@ impl RunModel {
 }
 
 /// Formats seconds the way PyCharm does: `40 ms`, `9 sec 809 ms`, `2 min 5 sec`.
+/// Compact duration: `812ms`, `9.81s`, `2m05s`.
+pub fn format_duration_short(seconds: f64) -> String {
+    let ms = (seconds * 1000.0).round() as u64;
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.2}s", ms as f64 / 1000.0)
+    } else {
+        let s = ms / 1000;
+        format!("{}m{:02}s", s / 60, s % 60)
+    }
+}
+
 pub fn format_duration(seconds: f64) -> String {
     let ms = (seconds * 1000.0).round() as u64;
     if ms < 1000 {

@@ -71,6 +71,28 @@ impl FsNode {
     }
 }
 
+/// Matches file and folder names against the explorer's hidden patterns.
+#[derive(Debug, Clone)]
+pub struct HiddenNames(GlobSet);
+
+impl HiddenNames {
+    pub fn new(patterns: &[String]) -> Result<Self> {
+        build_globset(patterns).map(Self)
+    }
+
+    pub fn is_hidden(&self, name: &std::ffi::OsStr) -> bool {
+        self.0.is_match(name)
+    }
+
+    /// Whether any component of `path` below `root` is hidden.
+    pub fn hides(&self, root: &Path, path: &Path) -> bool {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .components()
+            .any(|c| self.is_hidden(c.as_os_str()))
+    }
+}
+
 fn build_globset(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {

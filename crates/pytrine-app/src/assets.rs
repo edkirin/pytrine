@@ -20,6 +20,12 @@ gpui_kit::assets::icon_assets!(
         FolderX,
         FileCheck,
         FileX,
+        Eye,
+        ClockFading,
+        SquareArrowOutUpRight,
+        Timer,
+        GitCompareArrows,
+        Keyboard,
     ]
 );
 

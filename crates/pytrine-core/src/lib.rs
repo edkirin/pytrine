@@ -2,10 +2,15 @@
 //!
 //! This crate has no UI dependencies so it can be tested in isolation.
 
+pub mod command;
 pub mod fs_tree;
+pub mod fuzzy;
 pub mod session;
 pub mod settings;
 
-pub use fs_tree::{ExplorerOptions, FsNode, FsNodeKind, scan_project};
+pub use fs_tree::{ExplorerOptions, FsNode, FsNodeKind, HiddenNames, scan_project};
 pub use session::{ProjectState, Session, WindowMode, WindowState};
-pub use settings::{Settings, ThemeKind};
+pub use settings::{
+    Density, DurationFormat, EXTERNAL_EDITOR_PRESETS, NotifyWhen, SameTarget, Settings, ThemeKind,
+    WatchMode,
+};

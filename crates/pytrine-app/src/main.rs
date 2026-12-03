@@ -1,13 +1,20 @@
 mod assets;
 mod code_view;
 mod explorer;
+mod external;
+mod history_view;
+mod keymap;
+mod palette;
 mod project;
 mod project_view;
 mod run_view;
+mod settings_dialog;
+mod settings_store;
 mod syntax;
 mod text_selection;
 mod theme;
 mod ui;
+mod watcher;
 mod workspace;
 
 use std::path::PathBuf;
@@ -46,15 +53,21 @@ fn main() {
         eprintln!("pytrine: not a directory: {}", path.display());
         std::process::exit(2);
     }
-    let settings = Settings::load();
-    let session = Session::load();
+    let settings_table = Settings::load_global_table();
+    let mut session = Session::load();
+    if !Settings::resolve(&settings_table, None)
+        .general
+        .restore_session
+    {
+        session.projects.clear();
+        session.active_project = None;
+    }
 
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::apply(settings.appearance.theme, cx);
-            workspace::bind_keys(cx);
+            settings_store::AppSettings::init(settings_table, cx);
             // Quit when the last window closes (Linux/Windows keep running otherwise).
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -73,8 +86,7 @@ fn main() {
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                let view =
-                    cx.new(|cx| Workspace::new(project, file, runs, settings, session, window, cx));
+                let view = cx.new(|cx| Workspace::new(project, file, runs, session, window, cx));
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
                 view

@@ -3,12 +3,14 @@
 //!
 //! Rendering is virtualized with `uniform_list`, so large files are cheap.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
+    Icon, IconName, Sizable as _,
     menu::{ContextMenuExt as _, PopupMenuItem},
     scroll::ScrollableElement as _,
 };
@@ -41,6 +43,8 @@ pub struct CodeView {
     highlighted_line: Option<usize>,
     /// Scroll to `highlighted_line` once content is loaded.
     pending_scroll: bool,
+    /// First line painted last frame.
+    first_visible: Rc<Cell<usize>>,
     _observe: Subscription,
 }
 
@@ -55,6 +59,7 @@ impl CodeView {
             focus: cx.focus_handle(),
             highlighted_line: None,
             pending_scroll: false,
+            first_visible: Rc::new(Cell::new(0)),
             _observe: observe,
         };
         this.reload(cx);
@@ -74,6 +79,12 @@ impl CodeView {
     }
 
     /// Scrolls to and highlights a zero-based line.
+    /// The revealed line, else the first visible one (zero-based).
+    pub fn current_line(&self) -> usize {
+        self.highlighted_line
+            .unwrap_or_else(|| self.first_visible.get())
+    }
+
     pub fn reveal_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.highlighted_line = Some(line);
         if matches!(self.content, Content::Lines(_)) {
@@ -87,7 +98,8 @@ impl CodeView {
     /// Reads and highlights the file on a background thread.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        let task = cx.background_spawn(async move { load(&path) });
+        let tab_width = self.project.read(cx).settings().editor.tab_width;
+        let task = cx.background_spawn(async move { load(&path, tab_width) });
         cx.spawn(async move |this, cx| {
             let content = task.await;
             this.update(cx, |this, cx| {
@@ -106,7 +118,7 @@ impl CodeView {
     }
 }
 
-fn load(path: &Path) -> Content {
+fn load(path: &Path, tab_width: u32) -> Content {
     let size = match std::fs::metadata(path) {
         Ok(meta) => meta.len(),
         Err(err) => return Content::Message(format!("Cannot open file: {err}").into()),
@@ -123,7 +135,10 @@ fn load(path: &Path) -> Content {
     if bytes.iter().take(8192).any(|&b| b == 0) {
         return Content::Message("Binary file — no preview".into());
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.contains('\t') {
+        text = text.replace('\t', &" ".repeat(tab_width.clamp(1, 16) as usize));
+    }
     let is_python = path.extension().is_some_and(|e| e == "py" || e == "pyi");
     let lines = if is_python {
         syntax::highlight_python(&text)
@@ -170,9 +185,12 @@ impl Render for CodeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.app_theme().clone();
         let colors = theme.colors;
-        let mono = cx.theme().mono_font_family.clone();
-        let font_size = px(13.);
-        let line_height = px(20.);
+        let metrics = theme.metrics.clone();
+        let mono = metrics.mono_font.clone();
+        let font_size = metrics.mono_size;
+        let line_height = metrics.mono_line;
+        let line_numbers = self.project.read(cx).settings().editor.line_numbers;
+        let first_visible = self.first_visible.clone();
 
         let base = div()
             .track_focus(&self.focus)
@@ -236,6 +254,7 @@ impl Render for CodeView {
             "code-lines",
             lines.len(),
             move |range: std::ops::Range<usize>, _window, cx| {
+                first_visible.set(range.start);
                 range
                     .map(|ix| {
                         let line = &lines[ix];
@@ -274,16 +293,19 @@ impl Render for CodeView {
                                 d.hover(|s| s.bg(colors.editor_current_line))
                             })
                             .when(has_gutter, |d| d.child(gutter))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(number_width)
-                                    .pr(px(14.))
-                                    .flex()
-                                    .justify_end()
-                                    .text_color(colors.editor_gutter_text)
-                                    .child(SharedString::from((ix + 1).to_string())),
-                            )
+                            .when(line_numbers, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .w(number_width)
+                                        .pr(px(14.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(colors.editor_gutter_text)
+                                        .child(SharedString::from((ix + 1).to_string())),
+                                )
+                            })
+                            .when(!line_numbers, |d| d.child(div().w(px(12.)).flex_none()))
                             .child(
                                 div()
                                     .flex_none()
@@ -365,6 +387,7 @@ fn render_gutter_mark(
         }
     };
     let run_menu = run.clone();
+    let (external_project, external_path) = (project.clone(), path.to_path_buf());
     cell.child(
         div()
             .id(("gutter", ix))
@@ -380,6 +403,7 @@ fn render_gutter_mark(
             .context_menu(move |menu, _, _| {
                 let run = run_menu.clone();
                 let node_id = node_id.clone();
+                let (project, path) = (external_project.clone(), external_path.clone());
                 menu.item(
                     PopupMenuItem::new("Run")
                         .icon(Icon::new(IconName::Play))
@@ -390,6 +414,15 @@ fn render_gutter_mark(
                         .icon(Icon::new(IconName::Copy))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(node_id.clone()))
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in external editor")
+                        .icon(Icon::new(crate::assets::ExtraIcon::SquareArrowOutUpRight))
+                        .on_click(move |_, window, cx| {
+                            let command =
+                                project.read(cx).settings().editor.external_editor.clone();
+                            crate::external::open_in_editor(&command, &path, ix + 1, window, cx);
                         }),
                 )
             }),

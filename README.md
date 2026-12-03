@@ -3,9 +3,12 @@
 A fast, standalone GUI test runner for Python (pytest) projects, built with
 Rust and [GPUI](https://www.gpui.rs/) via [gpui-kit](https://gpui-kit.com).
 
-**Status:** phase 1 (MVP): interpreter detection, static test detection with
-explorer and gutter markers, running tests through a pytest plugin with a live
-result tree, output, summary, rerun / rerun failed / stop, clickable tracebacks.
+**Status:** phase 3. Phase 1 (MVP) brought interpreter detection, static test
+detection with explorer and gutter markers, and running tests through a pytest
+plugin with a live result tree, output, summary, rerun / rerun failed / stop
+and clickable tracebacks. Phase 3 adds watch mode, the command palette, quick
+open, configurable shortcuts, run history with comparison and slowest tests,
+an external editor, desktop notifications and a settings dialog.
 
 ## Running
 
@@ -35,23 +38,34 @@ remembered per project. Results from all workers stream in live.
 
 The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 
-| Shortcut         | Action        |
-| ---------------- | ------------- |
-| Ctrl/Cmd+O       | Open project  |
-| Ctrl/Cmd+W       | Close tab     |
-| Ctrl/Cmd+Q       | Quit          |
-| Shift+F10        | Rerun         |
-| Ctrl/Cmd+F2      | Stop run      |
-| Ctrl/Cmd+C       | Copy selected output (also Ctrl+Insert) |
-| Ctrl/Cmd+A       | Select all output |
+### Shortcuts
+
+| Shortcut (Linux/Windows) | macOS          | Action                      |
+| ------------------------ | -------------- | --------------------------- |
+| Ctrl+Shift+P             | Cmd+Shift+P    | Command palette             |
+| Ctrl+P                   | Cmd+P          | Go to file or test          |
+| Ctrl+O                   | Cmd+O          | Open project                |
+| Ctrl+,                   | Cmd+,          | Settings                    |
+| Shift+F10                | Shift+F10      | Rerun                       |
+| Ctrl+Shift+F10           | Cmd+Shift+F10  | Rerun failed tests          |
+| Ctrl+F2                  | Cmd+F2         | Stop run                    |
+| Ctrl+H                   | Cmd+Y          | Run history                 |
+| Ctrl+Alt+E               | Cmd+Option+E   | Open in external editor     |
+| Ctrl+W                   | Cmd+W          | Close tab                   |
+| Ctrl+Q                   | Cmd+Q          | Quit                        |
+| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected output        |
+| Ctrl+A                   | Cmd+A          | Select all output           |
+
+*Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
+default shortcut; all actions are in the command palette. Shortcuts can be
+changed on the *Keymap* page of the settings or in the `[keymap]` section of
+the settings file (`rerun = "ctrl-r"`, an empty string unbinds). Conflicts and
+invalid keystrokes are flagged in the dialog.
 
 Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
 links: a click opens the file at that line, and their context menu has *Copy
 path* (relative to the project root) and *Copy path from system root*
 (absolute).
-
-The theme toggle (sun/moon in the header) is saved to
-`~/.config/pytrine/settings.toml` (platform config dir).
 
 Several projects can be open at once, each in its own tab in the header. Open
 projects, the active one, and the window size, position and state (normal /
@@ -64,16 +78,89 @@ Each project's UI state is saved there too and restored when the project is
 opened again (also after it was closed): expanded folders and the selected
 item in the explorer, open preview tabs and the active one, the explorer width,
 an interpreter picked by hand in the status bar, and the xdist worker count. Run tabs are not restored.
+The welcome screen lists recently opened projects. With *Restore the previous
+session* turned off in the settings, the session is not restored.
+
+### Command palette and quick open
+
+The command palette (Ctrl+Shift+P, or the search button in the header) lists
+every action with its shortcut. Quick open (Ctrl+P) fuzzy-searches the
+project's files and tests (`test_name`, `Class::test`, `tests/x.py`) and opens
+the file at the chosen test.
+
+### Watch mode
+
+The eye button in the run toolbar turns on watch mode for that run tab: when a
+`.py` file in the project changes, the run starts again. The dropdown next to
+it chooses what is rerun: *all* (the same target), *failed* (the failed tests,
+or everything if none failed) or *changed* (the changed test files, or the
+whole target if none of them is a test file). Changes during a run are queued
+until it finishes. The file tree, test markers and open previews follow file
+changes on disk whether or not watch mode is on.
+
+### Run history
+
+Every finished run is saved (without captured output) to
+`~/.local/share/pytrine/history/<project>-<hash>/` (platform data dir), keeping
+the last *Runs kept in history* (default 50). The run summary compares the run
+with the previous run of the same target (new failures, fixed). The history
+tab (Ctrl+H or the clock button in the run toolbar) lists past runs; for each
+it shows the comparison with an earlier run of your choice (new failures,
+fixed, still failing, new and removed tests), the 20 slowest tests, and
+buttons to open the results or run the target again.
+
+### External editor
+
+*Open in external editor* is in the context menus of the explorer, the
+preview gutter and the result tree, and works on the active tab (Ctrl+Alt+E).
+The command is set in *Settings → Editor*, with presets for VS Code, PyCharm,
+Zed, Neovim and Sublime Text. `{file}`, `{line}` and `{column}` are replaced;
+without `{file}` the path is appended. An empty command opens the file with
+the system default application.
+
+### Notifications
+
+When a run finishes, a desktop notification shows the result: always, only
+while the window is unfocused (default), or never, optionally only for failed
+runs.
+
+## Settings
+
+Settings (Ctrl+, or the gear in the header) are grouped into Appearance
+(theme, fonts, density, durations), Explorer (hidden files, `.gitignore`,
+tests only), Editor, Python (interpreter, extra pytest arguments, uv sync),
+Runner (failure focus, reuse of run tabs, history limit, output limit, stop
+timeout, watch mode), Notifications, Keymap and General. Apply / OK save;
+Cancel reverts the appearance preview. Drag the title to move the dialog and
+the bottom-right corner to resize it; a double-click on the title restores the
+default. Position and size are kept until the app quits.
+
+Global settings are in `~/.config/pytrine/settings.toml` (platform config
+dir). The Explorer, Editor, Python and Runner pages have a *Global / This
+project* switch: project values go to `.pytrine/settings.toml` in the project
+root and override the global ones. Only changed values are written. Both files
+are watched, so edits made by hand apply right away; an invalid file is
+ignored with a warning in the log.
+
+```toml
+# .pytrine/settings.toml
+[python]
+pytest_args = ["-x", "--maxfail=3"]
+uv_sync = false
+
+[runner]
+watch_mode = "failed"
+```
 
 ## Layout
 
 | Crate               | Contents                                                          |
 | ------------------- | ----------------------------------------------------------------- |
-| `pytrine-core`      | UI-free model: project file tree scanning, settings (TOML)        |
+| `pytrine-core`      | UI-free model: file tree, settings layers, session, fuzzy matching |
 | `pytrine-python`    | Interpreter / virtualenv detection, pytest version probing        |
 | `pytrine-discovery` | pytest config reading, static test detection (tree-sitter)        |
-| `pytrine-runner`    | Process control, plugin protocol, result tree, ANSI output, links |
-| `pytrine-app`       | GPUI app: workspace, explorer, preview, run tabs, theme           |
+| `pytrine-runner`    | Process control, plugin protocol, result tree, output, history    |
+| `pytrine-app`       | GPUI app: workspace, explorer, preview, run/history tabs, dialogs |
 | `python/pytrine_plugin.py` | pytest plugin, embedded in the binary                      |
 
 ### Runner protocol
@@ -83,7 +170,8 @@ connects to a loopback TCP port (`PYTRINE_PORT`) and streams JSON lines:
 `session_started`, `collected`, `collect_error`, `test_started`,
 `test_finished` (outcome, duration, captured output, traceback, crash
 location) and `session_finished`. pytest runs in its own process group so
-Stop (SIGINT, second click SIGKILL) reaches all child processes.
+Stop (SIGINT, then SIGKILL on a second click or after the stop timeout) reaches
+all child processes.
 
 ### Theme
 

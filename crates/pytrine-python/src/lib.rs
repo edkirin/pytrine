@@ -13,6 +13,8 @@ pub enum InterpreterKind {
     ActiveVenv,
     /// A Python found on `PATH`.
     System,
+    /// Set in the settings (`python.interpreter`).
+    Configured,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +165,44 @@ pub fn probe(interpreter: &mut Interpreter) {
 /// Finds and probes all interpreters for a project. Blocking; run it off the
 /// UI thread. Interpreters that fail to run are dropped.
 pub fn detect(project_root: &Path) -> Vec<Interpreter> {
+    detect_with(project_root, None)
+}
+
+/// Like [`detect`], with a configured interpreter (absolute or relative to
+/// the project) listed first when it exists and is not already found.
+pub fn detect_with(project_root: &Path, configured: Option<&Path>) -> Vec<Interpreter> {
     let mut found = candidates(project_root);
+    if let Some(path) = configured {
+        let path = project_root.join(path);
+        let same = |i: &Interpreter| {
+            i.path == path
+                || i.path
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|p| Some(p) == path.canonicalize().ok())
+                    && i.env_dir.is_none()
+        };
+        if path.is_file() && !found.iter().any(same) {
+            // `<env>/bin/python` or `<env>\Scripts\python.exe`
+            let env_dir = path
+                .parent()
+                .and_then(Path::parent)
+                .filter(|dir| is_venv(dir))
+                .map(Path::to_path_buf);
+            found.insert(
+                0,
+                Interpreter {
+                    path,
+                    kind: InterpreterKind::Configured,
+                    env_dir,
+                    version: None,
+                    pytest_version: None,
+                    xdist_version: None,
+                    uv_project: project_root.join("uv.lock").is_file(),
+                },
+            );
+        }
+    }
     for interpreter in &mut found {
         probe(interpreter);
     }

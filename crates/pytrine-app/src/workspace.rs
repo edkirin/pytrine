@@ -11,50 +11,22 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::{Session, Settings, ThemeKind, WindowMode, WindowState};
+use pytrine_core::{Session, WindowMode, WindowState};
 
 use crate::explorer::project_name;
+use crate::keymap::*;
 use crate::project_view::{ProjectView, ProjectViewEvent};
-use crate::run_view::{CopyOutput, OUTPUT_CONTEXT, SelectAllOutput};
-use crate::theme::{self, ActiveTheme as _};
-
-actions!(
-    pytrine,
-    [OpenProject, ToggleTheme, CloseTab, Quit, Rerun, StopRun]
-);
-
-/// The platform's primary shortcut modifier: Cmd on macOS, Ctrl elsewhere.
-macro_rules! primary {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(primary!("o"), OpenProject, None),
-        KeyBinding::new(primary!("w"), CloseTab, None),
-        KeyBinding::new(primary!("q"), Quit, None),
-        KeyBinding::new("shift-f10", Rerun, None),
-        KeyBinding::new(primary!("f2"), StopRun, None),
-        KeyBinding::new(primary!("c"), CopyOutput, Some(OUTPUT_CONTEXT)),
-        KeyBinding::new("ctrl-insert", CopyOutput, Some(OUTPUT_CONTEXT)),
-        KeyBinding::new(primary!("a"), SelectAllOutput, Some(OUTPUT_CONTEXT)),
-    ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
-}
+use crate::settings_store::AppSettings;
+use crate::theme::ActiveTheme as _;
 
 pub struct Workspace {
     projects: Vec<(Entity<ProjectView>, Subscription)>,
     active: Option<usize>,
-    settings: Settings,
     session: Session,
     focus: FocusHandle,
     _save_task: Option<Task<()>>,
+    /// Watches the global settings file for outside edits.
+    _settings_watcher: Option<crate::watcher::FsWatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,7 +40,6 @@ impl Workspace {
         project: Option<PathBuf>,
         file: Option<PathBuf>,
         runs: Vec<String>,
-        settings: Settings,
         session: Session,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -95,10 +66,10 @@ impl Workspace {
         let mut this = Self {
             projects: Vec::new(),
             active: None,
-            settings,
             session: session.clone(),
             focus: cx.focus_handle(),
             _save_task: None,
+            _settings_watcher: watch_settings_file(cx),
             _subscriptions: subscriptions,
         };
         for path in &session.projects {
@@ -175,6 +146,8 @@ impl Workspace {
             .projects
             .iter()
             .position(|(p, _)| Self::project_root(p, cx) == path);
+        let limit = AppSettings::get(cx).general.recent_projects as usize;
+        self.session.add_recent(path.clone(), limit);
         let ix = match existing {
             Some(ix) => ix,
             None => self.add_project(path, cx),
@@ -290,11 +263,11 @@ impl Workspace {
 
     fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
         let kind = cx.app_theme().kind.toggled();
-        self.settings.appearance.theme = kind;
-        if let Err(err) = self.settings.save() {
-            log::warn!("cannot save settings: {err:#}");
+        let mut table = AppSettings::table(cx).clone();
+        if let Ok(value) = toml::Value::try_from(kind) {
+            pytrine_core::settings::set_path(&mut table, "appearance.theme", value);
         }
-        theme::apply(kind, cx);
+        AppSettings::set_table(table, true, cx);
     }
 
     fn close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -315,9 +288,75 @@ impl Workspace {
         }
     }
 
+    fn rerun_failed(&mut self, _: &RerunFailed, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project() {
+            project.update(cx, |p, cx| p.rerun_failed(cx));
+        }
+    }
+
+    fn toggle_watch(&mut self, _: &ToggleWatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project() {
+            project.update(cx, |p, cx| p.toggle_watch(cx));
+        }
+    }
+
+    fn show_history(&mut self, _: &ShowHistory, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project() {
+            project.update(cx, |p, cx| p.show_history(None, cx));
+        }
+    }
+
+    fn open_external(
+        &mut self,
+        _: &OpenInExternalEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.open_in_external_editor(window, cx));
+        }
+    }
+
+    fn reload_project(&mut self, _: &ReloadProject, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_project() {
+            let project = view.read(cx).project().clone();
+            project.update(cx, |p, cx| {
+                p.rescan(cx);
+                p.detect_interpreters(cx);
+            });
+        }
+    }
+
+    fn command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
+        crate::palette::open_command_palette(window, cx);
+    }
+
+    fn quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_project().cloned() else {
+            return;
+        };
+        let project = view.read(cx).project().clone();
+        let weak = view.downgrade();
+        crate::palette::open_quick_open(
+            &project,
+            move |path, line, _, cx| {
+                weak.update(cx, |p, cx| p.open_file(path, line, cx)).ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self
+            .active_project()
+            .map(|view| view.read(cx).project().clone());
+        crate::settings_dialog::open(project, window, cx);
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let is_dark = cx.app_theme().kind == ThemeKind::Dark;
+        let is_dark = cx.app_theme().kind == pytrine_core::ThemeKind::Dark;
         let mut tabs = div()
             .id("project-tabs")
             .flex()
@@ -423,6 +462,22 @@ impl Workspace {
                         "Switch to dark theme"
                     })
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx)),
+            )
+            .child(
+                Button::new("command-palette")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Search)
+                    .tooltip("Command palette")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(CommandPalette), cx)),
+            )
+            .child(
+                Button::new("open-settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .tooltip("Settings")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
             )
     }
 
@@ -557,6 +612,46 @@ impl Workspace {
                     .text_color(colors.text_muted)
                     .child("or run `pytrine <path>` from a terminal"),
             )
+            .when(!self.session.recent_projects.is_empty(), |d| {
+                let mut list = div().flex().flex_col().gap_0p5().mt_4().w(px(420.)).child(
+                    div()
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .pb_1()
+                        .child("RECENT PROJECTS"),
+                );
+                for (i, path) in self.session.recent_projects.iter().enumerate() {
+                    let open = path.clone();
+                    list = list.child(
+                        div()
+                            .id(("recent", i))
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(colors.hover))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(colors.text)
+                                    .child(project_name(path)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.text_muted)
+                                    .truncate()
+                                    .child(path.display().to_string()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_project(open.clone(), cx)
+                            })),
+                    );
+                }
+                d.child(list)
+            })
     }
 }
 
@@ -575,6 +670,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::rerun))
             .on_action(cx.listener(Self::stop_run))
+            .on_action(cx.listener(Self::rerun_failed))
+            .on_action(cx.listener(Self::toggle_watch))
+            .on_action(cx.listener(Self::show_history))
+            .on_action(cx.listener(Self::open_external))
+            .on_action(cx.listener(Self::reload_project))
+            .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::quick_open))
+            .on_action(cx.listener(Self::open_settings))
             .size_full()
             .flex()
             .flex_col()
@@ -589,4 +692,33 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.render_status_bar(cx))
     }
+}
+
+/// Reloads the global settings when their file changes on disk.
+fn watch_settings_file(cx: &mut Context<Workspace>) -> Option<crate::watcher::FsWatcher> {
+    let path = pytrine_core::Settings::default_path()?;
+    let dir = path.parent()?.to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    let (tx, rx) = async_channel::unbounded();
+    let mut watcher = crate::watcher::FsWatcher::new(tx)
+        .map_err(|err| log::warn!("cannot watch the settings file: {err}"))
+        .ok()?;
+    watcher.set_dirs([dir].into_iter().collect());
+    cx.spawn(async move |this, cx| {
+        while let Ok(change) = rx.recv().await {
+            if this.upgrade().is_none() {
+                break;
+            }
+            if !change.paths.contains(&path) {
+                continue;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            while rx.try_recv().is_ok() {}
+            cx.update(AppSettings::reload);
+        }
+    })
+    .detach();
+    Some(watcher)
 }
