@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use pytrine_core::ProjectState;
+use pytrine_runner::Workers;
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -51,6 +52,8 @@ pub struct ProjectView {
     explorer_width: f32,
     /// Last seen user-picked interpreter, to notice changes.
     chosen_interpreter: Option<PathBuf>,
+    /// Last seen worker count, to notice changes.
+    workers: Workers,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,9 +61,17 @@ impl ProjectView {
     /// Opens the project at `root`, restoring its saved UI `state`.
     pub fn new(root: PathBuf, state: ProjectState, cx: &mut Context<Self>) -> Self {
         let project = cx.new(|cx| Project::new(root, cx));
-        if let Some(path) = state.interpreter.clone() {
-            project.update(cx, |p, _| p.restore_interpreter(path));
-        }
+        let workers = state
+            .workers
+            .as_deref()
+            .and_then(Workers::parse)
+            .unwrap_or_default();
+        project.update(cx, |p, cx| {
+            if let Some(path) = state.interpreter.clone() {
+                p.restore_interpreter(path);
+            }
+            p.set_workers(workers, cx);
+        });
         let explorer = cx.new(|cx| Explorer::new(project.clone(), &state, cx));
         let subscriptions = vec![
             cx.subscribe(&explorer, |this, _, event, cx| match event {
@@ -71,9 +82,12 @@ impl ProjectView {
                 ProjectEvent::RunRequested(target) => this.run(target.clone(), cx),
             }),
             cx.observe(&project, |this, project, cx| {
-                let chosen = project.read(cx).chosen_interpreter().cloned();
-                if chosen != this.chosen_interpreter {
+                let project = project.read(cx);
+                let chosen = project.chosen_interpreter().cloned();
+                let workers = project.workers();
+                if chosen != this.chosen_interpreter || workers != this.workers {
                     this.chosen_interpreter = chosen;
+                    this.workers = workers;
                     cx.emit(ProjectViewEvent::StateChanged);
                 }
                 cx.notify()
@@ -90,6 +104,7 @@ impl ProjectView {
                 .filter(|w| w.is_finite())
                 .unwrap_or(DEFAULT_EXPLORER_WIDTH),
             chosen_interpreter: state.interpreter.clone(),
+            workers,
             _subscriptions: subscriptions,
         };
         for path in state.open_files.iter().filter(|p| p.is_file()) {
@@ -117,13 +132,16 @@ impl ProjectView {
             Some(Tab::Code(v)) => Some(v.read(cx).path().clone()),
             _ => None,
         };
+        let project = self.project.read(cx);
+        let workers = project.workers();
         ProjectState {
+            workers: (workers != Workers::default()).then(|| workers.arg()),
             expanded,
             selected,
             open_files,
             active_file,
             explorer_width: Some(self.explorer_width),
-            interpreter: self.project.read(cx).chosen_interpreter().cloned(),
+            interpreter: project.chosen_interpreter().cloned(),
         }
     }
 

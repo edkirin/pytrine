@@ -13,6 +13,8 @@ import socket
 import sys
 import time
 
+import pytest
+
 _PROTOCOL_VERSION = 1
 
 
@@ -22,6 +24,7 @@ class _Reporter:
         self.sock = socket.create_connection(("127.0.0.1", port))
         self.reports = {}  # nodeid -> list of reports (setup/call/teardown)
         self.started = {}  # nodeid -> start time
+        self.xdist_collected = False
 
     def send(self, event, **data):
         data["event"] = event
@@ -40,8 +43,6 @@ class _Reporter:
     # -- hooks -------------------------------------------------------------
 
     def pytest_sessionstart(self, session):
-        import pytest
-
         self.send(
             "session_started",
             protocol=_PROTOCOL_VERSION,
@@ -63,6 +64,16 @@ class _Reporter:
         for item in session.items:
             path, lineno, _domain = item.location
             items.append({"nodeid": item.nodeid, "path": path, "line": lineno})
+        self.send("collected", items=items)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        # With xdist the controller does not collect; every worker reports the
+        # same ids, so the first report is enough. Locations come later.
+        if self.xdist_collected:
+            return
+        self.xdist_collected = True
+        items = [{"nodeid": i, "path": i.split("::")[0], "line": None} for i in ids]
         self.send("collected", items=items)
 
     def pytest_runtest_logstart(self, nodeid, location):

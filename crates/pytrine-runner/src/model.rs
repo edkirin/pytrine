@@ -183,7 +183,8 @@ pub struct RunModel {
     pub exitstatus: Option<i32>,
     nodes: Vec<ResultNode>,
     by_nodeid: HashMap<String, usize>,
-    running: Option<usize>,
+    /// Tests currently running (several with pytest-xdist).
+    running: Vec<usize>,
     /// Leaves whose status changed since the last [`Self::take_changes`].
     changes: Vec<LeafResult>,
     /// Bumped on every change, for cheap change detection in views.
@@ -232,7 +233,7 @@ impl RunModel {
             exitstatus: None,
             nodes: vec![root],
             by_nodeid: HashMap::new(),
-            running: None,
+            running: Vec::new(),
             changes: Vec::new(),
             revision: 0,
         }
@@ -264,8 +265,8 @@ impl RunModel {
         self.nodes[Self::ROOT].duration
     }
 
-    pub fn running_node(&self) -> Option<usize> {
-        self.running
+    pub fn running_nodes(&self) -> &[usize] {
+        &self.running
     }
 
     pub fn is_running(&self) -> bool {
@@ -467,7 +468,9 @@ impl RunModel {
             Event::TestStarted { nodeid } => {
                 let ix = self.ensure_leaf(&nodeid);
                 self.set_status(ix, TestStatus::Running, 0.0);
-                self.running = Some(ix);
+                if !self.running.contains(&ix) {
+                    self.running.push(ix);
+                }
             }
             Event::TestFinished(report) => {
                 let ix = self.ensure_leaf(&report.nodeid);
@@ -480,9 +483,7 @@ impl RunModel {
                 let duration = report.duration;
                 self.nodes[ix].report = Some(report);
                 self.set_status(ix, status, duration);
-                if self.running == Some(ix) {
-                    self.running = None;
-                }
+                self.running.retain(|&r| r != ix);
             }
             Event::SessionFinished { exitstatus } => {
                 self.exitstatus = Some(exitstatus);
@@ -494,10 +495,10 @@ impl RunModel {
     pub fn finish(&mut self, exit_code: Option<i32>) {
         self.revision += 1;
         self.state = RunState::Finished { exit_code };
-        if let Some(ix) = self.running.take()
-            && self.nodes[ix].status == TestStatus::Running
-        {
-            self.set_status(ix, TestStatus::NotRun, 0.0);
+        for ix in std::mem::take(&mut self.running) {
+            if self.nodes[ix].status == TestStatus::Running {
+                self.set_status(ix, TestStatus::NotRun, 0.0);
+            }
         }
     }
 

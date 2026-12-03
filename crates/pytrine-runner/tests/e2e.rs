@@ -166,3 +166,57 @@ fn stop_interrupts_the_run() {
         TestStatus::Passed
     );
 }
+
+/// With pytest-xdist the controller reports for its workers. Skipped when
+/// the test Python has no xdist.
+#[test]
+fn reports_through_xdist_workers() {
+    let Some(python) = python() else {
+        eprintln!("PYTRINE_TEST_PYTHON not set; skipping");
+        return;
+    };
+    let has_xdist = std::process::Command::new(&python)
+        .args(["-c", "import xdist"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_xdist {
+        eprintln!("pytest-xdist not installed; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("test_par.py"),
+        r#"
+import pytest
+
+@pytest.mark.parametrize("i", range(6))
+def test_p(i):
+    assert i != 4
+"#,
+    )
+    .unwrap();
+    let handle = start(&RunRequest {
+        python,
+        cwd: dir.path().to_path_buf(),
+        args: pytrine_runner::Workers::Count(2).args().into(),
+        env: vec![],
+    })
+    .unwrap();
+    let mut model = RunModel::new();
+    loop {
+        match handle.messages.recv_blocking().unwrap() {
+            RunMessage::Event(event) => model.apply(event),
+            RunMessage::ProtocolError(err) => panic!("protocol error: {err}"),
+            RunMessage::Exited(code) => {
+                model.finish(code);
+                break;
+            }
+            RunMessage::Output(_) => {}
+        }
+    }
+    let counts = model.counts();
+    assert_eq!(counts.total(), 6);
+    assert_eq!(counts.get(TestStatus::Failed), 1);
+    assert_eq!(counts.get(TestStatus::Passed), 5);
+    assert!(model.running_nodes().is_empty());
+}

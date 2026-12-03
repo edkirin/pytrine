@@ -26,6 +26,8 @@ pub struct Interpreter {
     pub version: Option<String>,
     /// Installed pytest version, if any.
     pub pytest_version: Option<String>,
+    /// Installed pytest-xdist version, if any.
+    pub xdist_version: Option<String>,
     /// Project uses uv (has `uv.lock`).
     pub uv_project: bool,
 }
@@ -52,6 +54,11 @@ impl Interpreter {
 
     pub fn has_pytest(&self) -> bool {
         self.pytest_version.is_some()
+    }
+
+    /// Whether tests can run in parallel workers (`-n`).
+    pub fn has_xdist(&self) -> bool {
+        self.has_pytest() && self.xdist_version.is_some()
     }
 }
 
@@ -103,6 +110,7 @@ pub fn candidates(project_root: &Path) -> Vec<Interpreter> {
                 env_dir,
                 version: None,
                 pytest_version: None,
+                xdist_version: None,
                 uv_project,
             });
         }
@@ -130,6 +138,8 @@ pub fn candidates(project_root: &Path) -> Vec<Interpreter> {
 const PROBE: &str = "import sys\n\
 print(sys.version.split()[0])\n\
 try:\n    import pytest\n    print(pytest.__version__)\n\
+except Exception:\n    print('')\n\
+try:\n    from importlib.metadata import version\n    print(version('pytest-xdist'))\n\
 except Exception:\n    print('')\n";
 
 /// Runs the interpreter to find its Python and pytest versions.
@@ -147,6 +157,7 @@ pub fn probe(interpreter: &mut Interpreter) {
     let mut lines = text.lines().map(str::trim);
     interpreter.version = lines.next().filter(|s| !s.is_empty()).map(String::from);
     interpreter.pytest_version = lines.next().filter(|s| !s.is_empty()).map(String::from);
+    interpreter.xdist_version = lines.next().filter(|s| !s.is_empty()).map(String::from);
 }
 
 /// Finds and probes all interpreters for a project. Blocking; run it off the
@@ -202,6 +213,7 @@ mod tests {
             env_dir: None,
             version: Some("3.12".into()),
             pytest_version: pytest.map(String::from),
+            xdist_version: None,
             uv_project: false,
         };
         assert_eq!(preferred(&[mk(None), mk(Some("8.0"))]), Some(1));

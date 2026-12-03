@@ -9,7 +9,7 @@ use std::time::Instant;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pytrine_runner::{
     NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel, RunRequest, RunState,
-    StyledLine, TestStatus, find_links, format_duration,
+    StyledLine, TestStatus, Workers, find_links, format_duration,
 };
 
 use crate::assets::ExtraIcon;
@@ -77,12 +77,15 @@ pub struct RunView {
     line_layouts: HashMap<usize, TextLayout>,
     _task: Option<Task<()>>,
     _ticker: Option<Task<()>>,
+    /// Repaints when the project changes (interpreter, worker count).
+    _observe_project: Subscription,
 }
 
 impl EventEmitter<RunViewEvent> for RunView {}
 
 impl RunView {
     pub fn new(project: Entity<Project>, target: RunTarget, cx: &mut Context<Self>) -> Self {
+        let observe_project = cx.observe(&project, |_, _, cx| cx.notify());
         let mut this = Self {
             project,
             target,
@@ -111,6 +114,7 @@ impl RunView {
             line_layouts: HashMap::new(),
             _task: None,
             _ticker: None,
+            _observe_project: observe_project,
         };
         this.start(cx);
         this
@@ -280,10 +284,12 @@ impl RunView {
             cx.notify();
             return;
         };
+        let mut args = project.parallel_args();
+        args.extend(self.target.args.iter().cloned());
         let request = RunRequest {
             python: interpreter.path.clone(),
             cwd: project.root().clone(),
-            args: self.target.args.clone(),
+            args,
             env: Vec::new(),
         };
         // Pick up edits made to test files since the last run.
@@ -291,6 +297,7 @@ impl RunView {
 
         self.output
             .push_str(&format!("\x1b[2m$ {}\x1b[0m\n", request.shell_command()));
+        log::info!("starting {}", request.shell_command());
         let handle = match pytrine_runner::start(&request) {
             Ok(handle) => Arc::new(handle),
             Err(err) => {
@@ -709,7 +716,7 @@ impl RunView {
         let duration: Option<SharedString> =
             finished.then(|| format_duration(node.duration).into());
         let name: SharedString = node.name.clone().into();
-        let running = self.model.running_node() == Some(ix);
+        let running = self.model.running_nodes().contains(&ix);
 
         let chevron =
             div()
@@ -904,6 +911,7 @@ impl RunView {
                     })),
             )
             .child(div().flex_1())
+            .when_some(self.render_workers(cx), |d, workers| d.child(workers))
             .when_some(self.request.as_ref(), |d, req| {
                 let command = req.shell_command();
                 d.child(
@@ -917,6 +925,45 @@ impl RunView {
                         }),
                 )
             })
+    }
+
+    /// Worker count picker, shown when the interpreter has pytest-xdist.
+    fn render_workers(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let project = self.project.read(cx);
+        let xdist = project.interpreter()?.xdist_version.clone()?;
+        let current = project.workers();
+        let colors = cx.app_theme().colors;
+        let menu_project = self.project.clone();
+        Some(
+            Button::new("workers")
+                .ghost()
+                .small()
+                .label(format!("Workers: {current}"))
+                .text_color(colors.text_muted)
+                .tooltip(format!(
+                    "pytest-xdist {xdist} workers (-n) — applies to the next run"
+                ))
+                .dropdown_menu(move |mut menu, _, cx| {
+                    let current = menu_project.read(cx).workers();
+                    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+                    for workers in Workers::choices(cpus, current) {
+                        let label = match workers {
+                            Workers::Auto => format!("auto ({cpus} CPUs)"),
+                            Workers::Off => "off (no xdist)".to_string(),
+                            Workers::Count(n) => n.to_string(),
+                        };
+                        let p = menu_project.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(workers == current)
+                                .on_click(move |_, _, cx| {
+                                    p.update(cx, |p, cx| p.set_workers(workers, cx))
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
 
     fn summary(&self) -> (TestStatus, String) {

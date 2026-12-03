@@ -60,6 +60,8 @@ pub struct ProjectState {
     pub explorer_width: Option<f32>,
     /// Interpreter picked by the user (not auto-detected).
     pub interpreter: Option<PathBuf>,
+    /// pytest-xdist worker count (`auto`, `0`, `4`); `None` is the default.
+    pub workers: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ mod tests {
                     active_file: None,
                     explorer_width: Some(300.0),
                     interpreter: None,
+                    workers: Some("4".into()),
                 },
             )]
             .into(),

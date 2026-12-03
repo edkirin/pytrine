@@ -10,7 +10,7 @@ use gpui_kit::*;
 use pytrine_core::{ExplorerOptions, FsNode, FsNodeKind, scan_project};
 use pytrine_discovery::{Matchers, StaticTest, node_path, parse_file, read_config};
 use pytrine_python::Interpreter;
-use pytrine_runner::{Counts, LeafResult, TestStatus};
+use pytrine_runner::{Counts, LeafResult, TestStatus, Workers};
 
 /// What a run executes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,8 @@ pub struct Project {
     interpreter_chosen: bool,
     /// Interpreter to pick once detection finishes (restored from the session).
     restore_interpreter: Option<PathBuf>,
+    /// pytest-xdist workers, used when the interpreter has xdist.
+    workers: Workers,
     /// `uv` executable, when the project is a uv project and uv is installed.
     uv: Option<PathBuf>,
     detecting_interpreters: bool,
@@ -114,6 +116,7 @@ impl Project {
             interpreter: None,
             interpreter_chosen: false,
             restore_interpreter: None,
+            workers: Workers::default(),
             uv,
             detecting_interpreters: true,
             results: HashMap::new(),
@@ -230,6 +233,27 @@ impl Project {
     /// Selects `path` when interpreter detection finishes, if it is found.
     pub fn restore_interpreter(&mut self, path: PathBuf) {
         self.restore_interpreter = Some(path);
+    }
+
+    pub fn workers(&self) -> Workers {
+        self.workers
+    }
+
+    pub fn set_workers(&mut self, workers: Workers, cx: &mut Context<Self>) {
+        if workers != self.workers {
+            self.workers = workers;
+            cx.notify();
+        }
+    }
+
+    /// Extra pytest arguments for running in parallel, when the selected
+    /// interpreter has pytest-xdist.
+    pub fn parallel_args(&self) -> Vec<String> {
+        if self.interpreter().is_some_and(|i| i.has_xdist()) {
+            self.workers.args().into()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn detect_interpreters(&mut self, cx: &mut Context<Self>) {

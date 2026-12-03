@@ -5,6 +5,7 @@ pub mod links;
 pub mod model;
 pub mod process;
 pub mod protocol;
+pub mod workers;
 
 pub use ansi::{AnsiColor, AnsiStyle, OutputBuffer, StyledLine};
 pub use links::{SourceLink, find_links};
@@ -13,3 +14,4 @@ pub use model::{
 };
 pub use process::{RunHandle, RunMessage, RunRequest, start, start_command};
 pub use protocol::{Event, Outcome, TestReport};
+pub use workers::Workers;
