@@ -1,16 +1,17 @@
 //! Project file explorer (left panel).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     list::ListItem,
     menu::PopupMenuItem,
-    tree::{TreeItem, TreeState, tree},
+    tree::{TreeEvent, TreeItem, TreeState, tree},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::FsNode;
+use pytrine_core::{FsNode, ProjectState};
 use pytrine_runner::TestStatus;
 
 use crate::assets::ExtraIcon;
@@ -19,48 +20,121 @@ use crate::theme::{ActiveTheme as _, ThemeColors};
 
 pub enum ExplorerEvent {
     OpenFile(PathBuf),
+    /// Expanded folders or the selection changed.
+    StateChanged,
 }
 
 pub struct Explorer {
     project: Entity<Project>,
     tree: Entity<TreeState>,
     tree_revision: u64,
-    _observe: Subscription,
+    /// Expanded folders; kept here so they survive rescans and restarts.
+    expanded: HashSet<PathBuf>,
+    /// Selected item; restored after rescans.
+    selected: Option<PathBuf>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
 
 impl Explorer {
-    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Entity<Project>, state: &ProjectState, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
-        let observe = cx.observe(&project, |this, _, cx| this.sync(cx));
+        let subscriptions = vec![
+            cx.observe(&project, |this, _, cx| this.sync(cx)),
+            cx.subscribe(&tree, |this, _, event: &TreeEvent, cx| {
+                match event {
+                    TreeEvent::Expanded(id) => {
+                        this.expanded.insert(PathBuf::from(id.as_ref()));
+                    }
+                    TreeEvent::Collapsed(id) => {
+                        this.expanded.remove(&PathBuf::from(id.as_ref()));
+                    }
+                }
+                cx.emit(ExplorerEvent::StateChanged);
+            }),
+            cx.observe(&tree, |this, tree, cx| {
+                // Before the first scan the tree is empty: keep the saved selection.
+                if this.tree_revision == 0 {
+                    return;
+                }
+                let selected = tree
+                    .read(cx)
+                    .selected_item()
+                    .map(|item| PathBuf::from(item.id.as_ref()));
+                if selected != this.selected {
+                    this.selected = selected;
+                    cx.emit(ExplorerEvent::StateChanged);
+                }
+            }),
+        ];
         let mut this = Self {
             project,
             tree,
             tree_revision: 0,
-            _observe: observe,
+            expanded: state.expanded.iter().cloned().collect(),
+            selected: state.selected.clone(),
+            _subscriptions: subscriptions,
         };
         this.sync(cx);
         this
     }
 
-    /// Rebuilds tree items when the project's file tree changed.
+    /// Expanded folders (that still exist) and the selected item.
+    pub fn state(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let mut expanded: Vec<PathBuf> = self
+            .expanded
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
+        expanded.sort();
+        (expanded, self.selected.clone())
+    }
+
+    /// Rebuilds tree items when the project's file tree changed, keeping
+    /// expanded folders and the selection.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         if project.tree_revision() != self.tree_revision
             && let Some(root) = project.tree().cloned()
         {
+            let first = self.tree_revision == 0;
             self.tree_revision = project.tree_revision();
-            let items: Vec<TreeItem> = root.children().iter().map(to_tree_item).collect();
-            self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+            let items: Vec<TreeItem> = root
+                .children()
+                .iter()
+                .map(|node| to_tree_item(node, &self.expanded))
+                .collect();
+            let selected = self
+                .selected
+                .as_ref()
+                .map(|p| SharedString::from(p.to_string_lossy().into_owned()));
+            self.tree.update(cx, |tree, cx| {
+                tree.set_items(items, cx);
+                if let Some(id) = selected
+                    && let Some(ix) = tree.index_of(&id)
+                {
+                    tree.set_selected_index(Some(ix), cx);
+                    if first {
+                        tree.scroll_to_item(ix, ScrollStrategy::Center);
+                    }
+                }
+            });
         }
         cx.notify();
     }
 }
 
-fn to_tree_item(node: &FsNode) -> TreeItem {
+fn to_tree_item(node: &FsNode, expanded: &HashSet<PathBuf>) -> TreeItem {
     let id: SharedString = node.path.to_string_lossy().into_owned().into();
-    TreeItem::new(id, node.name.clone()).children(node.children().iter().map(to_tree_item))
+    TreeItem::new(id, node.name.clone())
+        .expanded(expanded.contains(&node.path))
+        .children(
+            node.children()
+                .iter()
+                .map(|child| to_tree_item(child, expanded)),
+        )
 }
 
 fn is_python(path: &Path) -> bool {

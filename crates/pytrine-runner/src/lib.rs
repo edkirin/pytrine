@@ -11,5 +11,5 @@ pub use links::{SourceLink, find_links};
 pub use model::{
     Counts, LeafResult, NodeKind, ResultNode, RunModel, RunState, TestStatus, format_duration,
 };
-pub use process::{RunHandle, RunMessage, RunRequest, start};
+pub use process::{RunHandle, RunMessage, RunRequest, start, start_command};
 pub use protocol::{Event, Outcome, TestReport};

@@ -67,6 +67,8 @@ pub struct ThemeColors {
     pub failed_line_background: Hsla,
     pub link: Hsla,
     pub progress_track: Hsla,
+    /// Background of selected text.
+    pub text_selection: Hsla,
 }
 
 /// The 16 ANSI terminal colors (0-7 normal, 8-15 bright) and defaults.
@@ -145,6 +147,7 @@ impl Theme {
                 failed_line_background: hexa(0xe55765, 0.16),
                 link: hex(0x548af7),
                 progress_track: hex(0x393b40),
+                text_selection: hex(0x214283),
             },
             syntax: SyntaxColors {
                 text: hex(0xbcbec4),
@@ -218,6 +221,7 @@ impl Theme {
                 failed_line_background: hexa(0xdb3b4b, 0.12),
                 link: hex(0x2a5fd1),
                 progress_track: hex(0xdfe1e5),
+                text_selection: hex(0xa6d2ff),
             },
             syntax: SyntaxColors {
                 text: hex(0x080808),

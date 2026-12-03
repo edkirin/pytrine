@@ -1,6 +1,8 @@
 //! One open project: explorer on the left, preview and run tabs on the right.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use pytrine_core::ProjectState;
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -30,6 +32,15 @@ impl Tab {
     }
 }
 
+/// Emitted when state worth restoring on the next start changed.
+pub enum ProjectViewEvent {
+    StateChanged,
+}
+
+impl EventEmitter<ProjectViewEvent> for ProjectView {}
+
+const DEFAULT_EXPLORER_WIDTH: f32 = 280.;
+
 pub struct ProjectView {
     project: Entity<Project>,
     explorer: Entity<Explorer>,
@@ -37,30 +48,91 @@ pub struct ProjectView {
     active_tab: Option<usize>,
     /// The run tab used most recently, for Rerun / Stop shortcuts.
     last_run: Option<WeakEntity<RunView>>,
+    explorer_width: f32,
+    /// Last seen user-picked interpreter, to notice changes.
+    chosen_interpreter: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ProjectView {
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    /// Opens the project at `root`, restoring its saved UI `state`.
+    pub fn new(root: PathBuf, state: ProjectState, cx: &mut Context<Self>) -> Self {
         let project = cx.new(|cx| Project::new(root, cx));
-        let explorer = cx.new(|cx| Explorer::new(project.clone(), cx));
+        if let Some(path) = state.interpreter.clone() {
+            project.update(cx, |p, _| p.restore_interpreter(path));
+        }
+        let explorer = cx.new(|cx| Explorer::new(project.clone(), &state, cx));
         let subscriptions = vec![
             cx.subscribe(&explorer, |this, _, event, cx| match event {
                 ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), None, cx),
+                ExplorerEvent::StateChanged => cx.emit(ProjectViewEvent::StateChanged),
             }),
             cx.subscribe(&project, |this, _, event, cx| match event {
                 ProjectEvent::RunRequested(target) => this.run(target.clone(), cx),
             }),
-            cx.observe(&project, |_, _, cx| cx.notify()),
+            cx.observe(&project, |this, project, cx| {
+                let chosen = project.read(cx).chosen_interpreter().cloned();
+                if chosen != this.chosen_interpreter {
+                    this.chosen_interpreter = chosen;
+                    cx.emit(ProjectViewEvent::StateChanged);
+                }
+                cx.notify()
+            }),
         ];
-        Self {
+        let mut this = Self {
             project,
             explorer,
             tabs: Vec::new(),
             active_tab: None,
             last_run: None,
+            explorer_width: state
+                .explorer_width
+                .filter(|w| w.is_finite())
+                .unwrap_or(DEFAULT_EXPLORER_WIDTH),
+            chosen_interpreter: state.interpreter.clone(),
             _subscriptions: subscriptions,
+        };
+        for path in state.open_files.iter().filter(|p| p.is_file()) {
+            this.open_file(path.clone(), None, cx);
         }
+        this.active_tab = state
+            .active_file
+            .and_then(|active| this.code_tab(&active, cx))
+            .or(this.active_tab);
+        this
+    }
+
+    /// State to restore when the project is opened next time.
+    pub fn state(&self, cx: &App) -> ProjectState {
+        let (expanded, selected) = self.explorer.read(cx).state();
+        let open_files = self
+            .tabs
+            .iter()
+            .filter_map(|t| match t {
+                Tab::Code(v) => Some(v.read(cx).path().clone()),
+                Tab::Run(..) => None,
+            })
+            .collect();
+        let active_file = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(v)) => Some(v.read(cx).path().clone()),
+            _ => None,
+        };
+        ProjectState {
+            expanded,
+            selected,
+            open_files,
+            active_file,
+            explorer_width: Some(self.explorer_width),
+            interpreter: self.project.read(cx).chosen_interpreter().cloned(),
+        }
+    }
+
+    fn code_tab(&self, path: &Path, cx: &App) -> Option<usize> {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.tabs.iter().position(|t| match t {
+            Tab::Code(v) => v.read(cx).path() == &path,
+            _ => false,
+        })
     }
 
     pub fn project(&self) -> &Entity<Project> {
@@ -87,6 +159,7 @@ impl ProjectView {
         if let (Some(line), Tab::Code(view)) = (line, &self.tabs[ix]) {
             view.update(cx, |v, cx| v.reveal_line(line, cx));
         }
+        cx.emit(ProjectViewEvent::StateChanged);
         cx.notify();
     }
 
@@ -120,6 +193,7 @@ impl ProjectView {
             self.last_run = Some(view.downgrade());
         }
         self.active_tab = Some(ix);
+        cx.emit(ProjectViewEvent::StateChanged);
         cx.notify();
     }
 
@@ -147,6 +221,15 @@ impl ProjectView {
         }
     }
 
+    /// Stops every run in this project (when the project is closed).
+    pub fn stop_all(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let Tab::Run(view, _) = tab {
+                view.update(cx, |v, _| v.kill());
+            }
+        }
+    }
+
     pub fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
@@ -160,6 +243,7 @@ impl ProjectView {
             Some(active) if active > ix || active == self.tabs.len() => Some(active - 1),
             other => other,
         };
+        cx.emit(ProjectViewEvent::StateChanged);
         cx.notify();
     }
 
@@ -261,6 +345,7 @@ impl ProjectView {
                         if let Some(Tab::Run(view, _)) = this.tabs.get(ix) {
                             this.last_run = Some(view.downgrade());
                         }
+                        cx.emit(ProjectViewEvent::StateChanged);
                         cx.notify();
                     }))
                     .tooltip(move |window, cx| {
@@ -301,10 +386,24 @@ impl Render for ProjectView {
                 .into_any_element()
         };
 
+        let view = cx.entity().downgrade();
         h_resizable("project-split")
+            .on_resize(move |state, _, cx| {
+                let Some(width) = state.read(cx).sizes().first().copied() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    let width = f32::from(width).round();
+                    if width != this.explorer_width {
+                        this.explorer_width = width;
+                        cx.emit(ProjectViewEvent::StateChanged);
+                    }
+                })
+                .ok();
+            })
             .child(
                 resizable_panel()
-                    .size(px(280.))
+                    .size(px(self.explorer_width))
                     .size_range(px(160.)..px(800.))
                     .child(self.explorer.clone()),
             )

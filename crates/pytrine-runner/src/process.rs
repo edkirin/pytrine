@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -277,9 +277,65 @@ pub fn start(request: &RunRequest) -> Result<RunHandle> {
     })
 }
 
+/// Runs a plain command (e.g. `uv sync`) with the same output streaming and
+/// process-group handling as a test run, but without the plugin. Only
+/// [`RunMessage::Output`] and [`RunMessage::Exited`] are sent.
+pub fn start_command(program: &Path, args: &[&str], cwd: &Path) -> Result<RunHandle> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_process_group(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("cannot start {}", program.display()))?;
+    let pid = child.id();
+
+    let (tx, rx) = async_channel::unbounded();
+    let stdout = spawn_reader(child.stdout.take().expect("piped"), tx.clone());
+    let stderr = spawn_reader(child.stderr.take().expect("piped"), tx.clone());
+    thread::spawn(move || {
+        let status = child.wait();
+        let _ = stdout.join();
+        let _ = stderr.join();
+        let code = status.ok().and_then(|s| s.code());
+        let _ = tx.send_blocking(RunMessage::Exited(code));
+    });
+    Ok(RunHandle {
+        pid,
+        messages: rx,
+        interrupted: AtomicBool::new(false),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn start_command_streams_output_and_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = start_command(
+            Path::new("sh"),
+            &["-c", "echo hi; echo err >&2; exit 3"],
+            dir.path(),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        let code = loop {
+            match handle.messages.recv_blocking().unwrap() {
+                RunMessage::Output(bytes) => output.extend(bytes),
+                RunMessage::Exited(code) => break code,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("hi") && output.contains("err"), "{output}");
+        assert_eq!(code, Some(3));
+    }
 
     #[test]
     fn shell_command_quotes_arguments() {

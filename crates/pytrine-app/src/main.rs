@@ -5,6 +5,7 @@ mod project;
 mod project_view;
 mod run_view;
 mod syntax;
+mod text_selection;
 mod theme;
 mod ui;
 mod workspace;
@@ -12,7 +13,7 @@ mod workspace;
 use std::path::PathBuf;
 
 use gpui_kit::*;
-use pytrine_core::Settings;
+use pytrine_core::{Session, Settings, WindowMode};
 
 use crate::workspace::Workspace;
 
@@ -46,6 +47,7 @@ fn main() {
         std::process::exit(2);
     }
     let settings = Settings::load();
+    let session = Session::load();
 
     gpui_kit::application()
         .with_assets(assets::Assets)
@@ -53,9 +55,16 @@ fn main() {
             gpui_kit::init(cx);
             theme::apply(settings.appearance.theme, cx);
             workspace::bind_keys(cx);
+            // Quit when the last window closes (Linux/Windows keep running otherwise).
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
+                window_bounds: Some(initial_bounds(&session, cx)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Pytrine".into()),
                     ..Default::default()
@@ -64,7 +73,8 @@ fn main() {
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                let view = cx.new(|cx| Workspace::new(project, file, runs, settings, cx));
+                let view =
+                    cx.new(|cx| Workspace::new(project, file, runs, settings, session, window, cx));
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
                 view
@@ -75,4 +85,17 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+/// Window placement from the saved session, else a centered default.
+fn initial_bounds(session: &Session, cx: &App) -> WindowBounds {
+    let Some(w) = session.window else {
+        return WindowBounds::centered(None, size(px(1280.), px(820.)), cx);
+    };
+    let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height)));
+    match w.mode {
+        WindowMode::Normal => WindowBounds::Windowed(bounds),
+        WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+    }
 }

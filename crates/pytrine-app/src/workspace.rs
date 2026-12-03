@@ -2,17 +2,20 @@
 //! screen) and the status bar.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::{Settings, ThemeKind};
+use pytrine_core::{Session, Settings, ThemeKind, WindowMode, WindowState};
 
 use crate::explorer::project_name;
-use crate::project_view::ProjectView;
+use crate::project_view::{ProjectView, ProjectViewEvent};
+use crate::run_view::{CopyOutput, OUTPUT_CONTEXT, SelectAllOutput};
 use crate::theme::{self, ActiveTheme as _};
 
 actions!(
@@ -38,38 +41,84 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary!("q"), Quit, None),
         KeyBinding::new("shift-f10", Rerun, None),
         KeyBinding::new(primary!("f2"), StopRun, None),
+        KeyBinding::new(primary!("c"), CopyOutput, Some(OUTPUT_CONTEXT)),
+        KeyBinding::new("ctrl-insert", CopyOutput, Some(OUTPUT_CONTEXT)),
+        KeyBinding::new(primary!("a"), SelectAllOutput, Some(OUTPUT_CONTEXT)),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
 pub struct Workspace {
-    project: Option<Entity<ProjectView>>,
+    projects: Vec<(Entity<ProjectView>, Subscription)>,
+    active: Option<usize>,
     settings: Settings,
+    session: Session,
     focus: FocusHandle,
-    _observe: Option<Subscription>,
+    _save_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
+/// Delay before writing the session after window moves/resizes.
+const SESSION_SAVE_DELAY: Duration = Duration::from_millis(500);
+
 impl Workspace {
+    /// Restores the projects of `session`, then opens `project` (from the
+    /// command line) and makes it active.
     pub fn new(
         project: Option<PathBuf>,
         file: Option<PathBuf>,
         runs: Vec<String>,
         settings: Settings,
+        session: Session,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let subscriptions = vec![
+            cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)),
+            cx.on_app_quit(|this, cx| {
+                this.record_all_project_states(cx);
+                this.save_session_now();
+                async {}
+            }),
+        ];
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                this.record_window(window);
+                this.record_all_project_states(cx);
+                this.save_session_now();
+            })
+            .ok();
+            true
+        });
+
         let mut this = Self {
-            project: None,
+            projects: Vec::new(),
+            active: None,
             settings,
+            session: session.clone(),
             focus: cx.focus_handle(),
-            _observe: None,
+            _save_task: None,
+            _subscriptions: subscriptions,
         };
+        for path in &session.projects {
+            this.add_project(path.clone(), cx);
+        }
+        this.active = session
+            .active_project
+            .filter(|&ix| ix < this.projects.len())
+            .or(if this.projects.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
+
         if let Some(path) = project {
             this.open_project(path.clone(), cx);
-            if let (Some(file), Some(project)) = (file, &this.project) {
-                let file = path.join(file);
-                project.update(cx, |p, cx| p.open_file(file, None, cx));
-            }
-            if let Some(project) = &this.project {
+            if let Some(project) = this.active_project().cloned() {
+                if let Some(file) = file {
+                    project.update(cx, |p, cx| p.open_file(path.join(file), None, cx));
+                }
                 for target in runs {
                     let target = crate::project::RunTarget {
                         label: target.clone(),
@@ -79,6 +128,9 @@ impl Workspace {
                 }
             }
         }
+        this.record_window(window);
+        this.record_all_project_states(cx);
+        this.save_session_now();
         this
     }
 
@@ -86,12 +138,137 @@ impl Workspace {
         &self.focus
     }
 
+    fn active_project(&self) -> Option<&Entity<ProjectView>> {
+        self.active
+            .and_then(|ix| self.projects.get(ix))
+            .map(|(p, _)| p)
+    }
+
+    fn project_root(view: &Entity<ProjectView>, cx: &App) -> PathBuf {
+        view.read(cx).project().read(cx).root().clone()
+    }
+
+    fn add_project(&mut self, path: PathBuf, cx: &mut Context<Self>) -> usize {
+        let state = self
+            .session
+            .project_states
+            .get(&path)
+            .cloned()
+            .unwrap_or_default();
+        let view = cx.new(|cx| ProjectView::new(path, state, cx));
+        let observe = cx.observe(&view, |_, _, cx| cx.notify());
+        let subscription = cx.subscribe(&view, |this, view, event, cx| match event {
+            ProjectViewEvent::StateChanged => {
+                this.record_project_state(&view, cx);
+                this.schedule_save(cx);
+            }
+        });
+        self._subscriptions.push(subscription);
+        self.projects.push((view, observe));
+        self.projects.len() - 1
+    }
+
+    /// Opens a project in a new tab, or focuses its tab if already open.
     pub fn open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
-        let view = cx.new(|cx| ProjectView::new(path, cx));
-        self._observe = Some(cx.observe(&view, |_, _, cx| cx.notify()));
-        self.project = Some(view);
+        let existing = self
+            .projects
+            .iter()
+            .position(|(p, _)| Self::project_root(p, cx) == path);
+        let ix = match existing {
+            Some(ix) => ix,
+            None => self.add_project(path, cx),
+        };
+        self.active = Some(ix);
+        self.session_changed(cx);
         cx.notify();
+    }
+
+    fn activate_project(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.projects.len() {
+            self.active = Some(ix);
+            self.session_changed(cx);
+            cx.notify();
+        }
+    }
+
+    fn close_project(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.projects.len() {
+            return;
+        }
+        let (view, _) = self.projects.remove(ix);
+        self.record_project_state(&view, cx);
+        view.update(cx, |p, cx| p.stop_all(cx));
+        self.active = match self.active {
+            _ if self.projects.is_empty() => None,
+            Some(a) if a > ix || a == self.projects.len() => Some(a - 1),
+            other => other,
+        };
+        self.session_changed(cx);
+        cx.notify();
+    }
+
+    // -- session -----------------------------------------------------------
+
+    fn record_window(&mut self, window: &Window) {
+        let (bounds, mode) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, WindowMode::Normal),
+            WindowBounds::Maximized(b) => (b, WindowMode::Maximized),
+            WindowBounds::Fullscreen(b) => (b, WindowMode::Fullscreen),
+        };
+        let state = WindowState {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+            mode,
+        };
+        if state.is_valid() {
+            self.session.window = Some(state);
+        }
+    }
+
+    fn record_project_state(&mut self, view: &Entity<ProjectView>, cx: &App) {
+        let root = Self::project_root(view, cx);
+        let state = view.read(cx).state(cx);
+        self.session.project_states.insert(root, state);
+    }
+
+    fn record_all_project_states(&mut self, cx: &App) {
+        let views: Vec<_> = self.projects.iter().map(|(v, _)| v.clone()).collect();
+        for view in &views {
+            self.record_project_state(view, cx);
+        }
+    }
+
+    fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_window(window);
+        self.schedule_save(cx);
+    }
+
+    fn session_changed(&mut self, cx: &mut Context<Self>) {
+        self.session.projects = self
+            .projects
+            .iter()
+            .map(|(p, _)| Self::project_root(p, cx))
+            .collect();
+        self.session.active_project = self.active;
+        self.save_session_now();
+    }
+
+    /// Saves after a short delay; a newer call replaces a pending one.
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self._save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SESSION_SAVE_DELAY).await;
+            this.update(cx, |this, _| this.save_session_now()).ok();
+        }));
+    }
+
+    fn save_session_now(&mut self) {
+        self._save_task = None;
+        if let Err(err) = self.session.save() {
+            log::warn!("cannot save session: {err:#}");
+        }
     }
 
     fn prompt_open_project(&mut self, _: &OpenProject, _: &mut Window, cx: &mut Context<Self>) {
@@ -121,19 +298,19 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = &self.project {
+        if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.close_active_tab(cx));
         }
     }
 
     fn rerun(&mut self, _: &Rerun, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = &self.project {
+        if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.rerun(cx));
         }
     }
 
     fn stop_run(&mut self, _: &StopRun, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = &self.project {
+        if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.stop(cx));
         }
     }
@@ -141,10 +318,66 @@ impl Workspace {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
         let is_dark = cx.app_theme().kind == ThemeKind::Dark;
-        let title: SharedString = match &self.project {
-            Some(p) => project_name(p.read(cx).project().read(cx).root()).into(),
-            None => "Pytrine".into(),
-        };
+        let mut tabs = div()
+            .id("project-tabs")
+            .flex()
+            .flex_row()
+            .items_center()
+            .h_full()
+            .overflow_x_scroll();
+        for (ix, (view, _)) in self.projects.iter().enumerate() {
+            let root = Self::project_root(view, cx);
+            let active = self.active == Some(ix);
+            let name: SharedString = project_name(&root).into();
+            let tooltip: SharedString = root.display().to_string().into();
+            tabs = tabs.child(
+                div()
+                    .id(("project-tab", ix))
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .h(px(28.))
+                    .pl_2p5()
+                    .pr_1()
+                    .mr_1()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(active, |d| {
+                        d.bg(colors.hover)
+                            .text_color(colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |d| {
+                        d.text_color(colors.text_muted)
+                            .hover(|s| s.bg(colors.hover))
+                    })
+                    .child(name)
+                    .child(
+                        div()
+                            .id(("project-close", ix))
+                            .p_0p5()
+                            .rounded_sm()
+                            .hover(|s| s.bg(colors.selection))
+                            .child(
+                                Icon::new(IconName::Close)
+                                    .xsmall()
+                                    .text_color(colors.text_muted),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_project(ix, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate_project(ix, cx)))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    }),
+            );
+        }
         div()
             .flex()
             .flex_row()
@@ -157,14 +390,16 @@ impl Workspace {
             .border_b_1()
             .border_color(colors.border)
             .child(Icon::new(crate::assets::ExtraIcon::FlaskConical).text_color(colors.accent))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.text)
-                    .child(title),
-            )
-            .child(div().flex_1())
+            .when(self.projects.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.text)
+                        .child("Pytrine"),
+                )
+            })
+            .child(div().flex_1().min_w_0().h_full().child(tabs))
             .child(
                 Button::new("open-project")
                     .ghost()
@@ -206,7 +441,7 @@ impl Workspace {
             .bg(colors.bar)
             .border_t_1()
             .border_color(colors.border);
-        let Some(view) = &self.project else {
+        let Some(view) = self.active_project() else {
             return bar.child("No project");
         };
         let project_entity = view.read(cx).project().clone();
@@ -278,7 +513,9 @@ impl Workspace {
             .into();
         let root: SharedString = project.root().display().to_string().into();
 
+        let uv = project.is_uv_project();
         bar.child(interpreter)
+            .when(uv, |d| d.child("uv"))
             .child(tests)
             .child(div().flex_1())
             .child(root)
@@ -326,7 +563,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let body = match &self.project {
+        let body = match self.active_project() {
             Some(project) => project.clone().into_any_element(),
             None => self.render_welcome(cx).into_any_element(),
         };

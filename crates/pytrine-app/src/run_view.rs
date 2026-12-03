@@ -1,6 +1,6 @@
 //! A run tab: toolbar, summary with progress, live result tree and output.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,12 +21,18 @@ use pytrine_runner::{
 };
 
 use crate::assets::ExtraIcon;
-use crate::project::{Project, RunTarget};
+use crate::project::{Project, RunTarget, UvSync};
+use crate::text_selection::{Selection, TextPos};
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::ui::{ansi_highlight, status_icon, status_label};
 
 const ROW_HEIGHT: f32 = 22.;
 const MAX_BATCH: usize = 512;
+
+actions!(run_output, [CopyOutput, SelectAllOutput]);
+
+/// Key context of the output panel, for its bindings.
+pub const OUTPUT_CONTEXT: &str = "RunOutput";
 
 pub enum RunViewEvent {
     /// Open a source file at a zero-based line.
@@ -50,6 +56,10 @@ pub struct RunView {
     error: Option<SharedString>,
     interrupted: bool,
     waiting_for_interpreter: bool,
+    /// `uv sync` is running.
+    syncing: bool,
+    /// `uv sync` already ran for this run.
+    synced: bool,
     started: Instant,
     collapsed: HashSet<usize>,
     selected: usize,
@@ -60,6 +70,11 @@ pub struct RunView {
     output_scroll: UniformListScrollHandle,
     detail: Option<Detail>,
     focus: FocusHandle,
+    output_focus: FocusHandle,
+    selection: Option<Selection>,
+    selecting: bool,
+    /// Text layouts of the output lines painted last frame, for hit testing.
+    line_layouts: HashMap<usize, TextLayout>,
     _task: Option<Task<()>>,
     _ticker: Option<Task<()>>,
 }
@@ -78,6 +93,8 @@ impl RunView {
             error: None,
             interrupted: false,
             waiting_for_interpreter: false,
+            syncing: false,
+            synced: false,
             started: Instant::now(),
             collapsed: HashSet::new(),
             selected: RunModel::ROOT,
@@ -88,6 +105,10 @@ impl RunView {
             output_scroll: UniformListScrollHandle::new(),
             detail: None,
             focus: cx.focus_handle(),
+            output_focus: cx.focus_handle(),
+            selection: None,
+            selecting: false,
+            line_layouts: HashMap::new(),
             _task: None,
             _ticker: None,
         };
@@ -126,12 +147,22 @@ impl RunView {
         self.selected = RunModel::ROOT;
         self.collapsed.clear();
         self.detail = None;
+        self.selection = None;
         self.rows_dirty = true;
         self.started = Instant::now();
+        self.syncing = false;
+        self._ticker = None;
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.reset();
+        self.synced = false;
+        self.begin(cx);
+    }
+
+    /// Next step of starting a run: wait for interpreter detection, then
+    /// `uv sync` (uv projects), then pytest.
+    fn begin(&mut self, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         if project.is_detecting_interpreters() {
             // Start as soon as interpreter detection finishes.
@@ -150,12 +181,97 @@ impl RunView {
                         break;
                     }
                 }
-                this.update(cx, |this, cx| this.start(cx)).ok();
+                this.update(cx, |this, cx| this.begin(cx)).ok();
             }));
             cx.notify();
             return;
         }
         self.waiting_for_interpreter = false;
+        if !self.synced
+            && let Some(plan) = project.uv_sync_plan()
+        {
+            self.start_uv_sync(plan, cx);
+            return;
+        }
+        self.start_pytest(cx);
+    }
+
+    fn start_uv_sync(&mut self, plan: UvSync, cx: &mut Context<Self>) {
+        let root = self.project.read(cx).root().clone();
+        self.output.push_str("\x1b[2m$ uv sync\x1b[0m\n");
+        let handle = match pytrine_runner::start_command(&plan.uv, &["sync"], &root) {
+            Ok(handle) => Arc::new(handle),
+            Err(err) => {
+                self.error = Some(format!("Cannot run uv sync: {err:#}").into());
+                cx.notify();
+                return;
+            }
+        };
+        self.syncing = true;
+        self.handle = Some(handle.clone());
+        let messages = handle.messages.clone();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(message) = messages.recv().await {
+                let exit = match message {
+                    RunMessage::Exited(code) => Some(code),
+                    _ => None,
+                };
+                let ok = this.update(cx, |this, cx| match message {
+                    RunMessage::Output(bytes) => {
+                        this.output.push_bytes(&bytes);
+                        if this.selected == RunModel::ROOT {
+                            this.output_scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    }
+                    RunMessage::Exited(code) => this.uv_sync_finished(code, plan.creates_venv, cx),
+                    _ => {}
+                });
+                if ok.is_err() || exit.is_some() {
+                    break;
+                }
+            }
+        }));
+        self.start_ticker(cx);
+        cx.notify();
+    }
+
+    fn uv_sync_finished(&mut self, code: Option<i32>, created_venv: bool, cx: &mut Context<Self>) {
+        let interrupted = self.handle.take().is_some_and(|h| h.was_interrupted());
+        self.syncing = false;
+        log::info!("uv sync finished with {code:?}");
+        if code != Some(0) {
+            self.interrupted = interrupted;
+            self.model.finish(code);
+            self.error = Some(if interrupted {
+                "Stopped during uv sync".into()
+            } else {
+                match code {
+                    Some(code) => {
+                        format!("uv sync failed (exit code {code}) — see the output").into()
+                    }
+                    None => "uv sync was terminated".into(),
+                }
+            });
+            cx.notify();
+            return;
+        }
+        self.synced = true;
+        self.output.push_str("\n");
+        let missing_pytest = self
+            .project
+            .read(cx)
+            .interpreter()
+            .is_none_or(|i| !i.has_pytest());
+        if created_venv || missing_pytest {
+            // The environment (or its pytest) is new: detect interpreters again.
+            self.project.update(cx, |p, cx| p.detect_interpreters(cx));
+        }
+        self.begin(cx);
+    }
+
+    fn start_pytest(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
         let Some(interpreter) = project.interpreter() else {
             self.error = Some(
                 "No Python interpreter found. Create a virtualenv (e.g. `uv venv`) in the project."
@@ -204,7 +320,15 @@ impl RunView {
                 }
             }
         }));
-        // Repaint periodically so the elapsed time in the summary advances.
+        self.start_ticker(cx);
+        cx.notify();
+    }
+
+    /// Repaints periodically so the elapsed time in the summary advances.
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        if self._ticker.is_some() {
+            return;
+        }
         self._ticker = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -248,6 +372,7 @@ impl RunView {
             self.handle = None;
             self.rows_dirty = true;
             self.select_first_failure();
+            log::info!("run {:?} finished: {}", self.target.args, self.summary().1);
         }
         let changes = self.model.take_changes();
         if !changes.is_empty()
@@ -300,6 +425,13 @@ impl RunView {
         self.target.label.trim_end_matches(" (failed)").to_string()
     }
 
+    /// Kills the process tree immediately.
+    pub fn kill(&mut self) {
+        if let Some(handle) = &self.handle {
+            handle.kill();
+        }
+    }
+
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.handle {
             handle.stop();
@@ -308,6 +440,9 @@ impl RunView {
     }
 
     fn select(&mut self, ix: usize) {
+        if self.selected != ix {
+            self.selection = None;
+        }
         self.selected = ix;
         self.output_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -419,6 +554,90 @@ impl RunView {
         }
     }
 
+    fn output_line(&self, ix: usize) -> Option<&str> {
+        self.shown_output().lines().get(ix).map(|l| l.text.as_str())
+    }
+
+    /// Text position under the mouse in output line `ix`.
+    fn hit(&self, ix: usize, position: Point<Pixels>) -> TextPos {
+        let col = self
+            .line_layouts
+            .get(&ix)
+            .map(|layout| match layout.index_for_position(position) {
+                Ok(i) | Err(i) => i,
+            })
+            .unwrap_or(0);
+        TextPos::new(ix, col)
+    }
+
+    fn output_mouse_down(
+        &mut self,
+        ix: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.output_focus, cx);
+        let pos = self.hit(ix, event.position);
+        let text = self.output_line(ix).unwrap_or_default().to_string();
+        self.selection = Some(match event.click_count {
+            2 => Selection::word(ix, &text, pos.col),
+            n if n >= 3 => Selection::line(ix),
+            _ => match self.selection {
+                Some(sel) if event.modifiers.shift => Selection {
+                    anchor: sel.anchor,
+                    head: pos,
+                },
+                _ => Selection::caret(pos),
+            },
+        });
+        self.selecting = event.click_count < 2;
+        cx.notify();
+    }
+
+    fn output_mouse_move(&mut self, ix: usize, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
+        let pos = self.hit(ix, event.position);
+        if let Some(sel) = &mut self.selection
+            && sel.head != pos
+        {
+            sel.head = pos;
+            cx.notify();
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let sel = self.selection.filter(|s| !s.is_empty())?;
+        Some(sel.text(|ix| self.output_line(ix)))
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn copy_all(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(self.shown_output().text()));
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let lines = self.shown_output().lines();
+        if let Some(last) = lines.last() {
+            self.selection = Some(Selection {
+                anchor: TextPos::new(0, 0),
+                head: TextPos::new(lines.len() - 1, last.text.len()),
+            });
+            cx.notify();
+        }
+    }
+
     fn render_output_line(
         &mut self,
         ix: usize,
@@ -430,15 +649,28 @@ impl RunView {
             return div().into_any_element();
         };
         let links = find_links(&line.text);
-        let highlights = line_highlights(&line, &links, &theme);
+        let selected = self.selection.and_then(|s| s.range_in_line(ix, &line.text));
+        let highlights = line_highlights(&line, &links, selected, &theme);
         let styled = StyledText::new(SharedString::from(line.text)).with_highlights(highlights);
+        self.line_layouts.insert(ix, styled.layout().clone());
         let _ = window;
         let row = div()
+            .id(("out-row", ix))
             .h(px(18.))
+            .min_w_full()
             .flex()
             .items_center()
             .whitespace_nowrap()
-            .px_3();
+            .px_3()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.output_mouse_down(ix, event, window, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                this.output_mouse_move(ix, event, cx)
+            }));
         if links.is_empty() {
             return row.child(styled).into_any_element();
         }
@@ -698,6 +930,9 @@ impl RunView {
         } else {
             self.model.duration()
         });
+        if self.syncing {
+            return (TestStatus::Running, "Syncing environment (uv sync)…".into());
+        }
         if self.waiting_for_interpreter {
             return (TestStatus::Running, "Detecting Python interpreter…".into());
         }
@@ -860,9 +1095,13 @@ fn compose_detail(node: &ResultNode) -> OutputBuffer {
 fn line_highlights(
     line: &StyledLine,
     links: &[pytrine_runner::SourceLink],
+    selected: Option<Range<usize>>,
     theme: &Theme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut cuts: Vec<usize> = vec![0, line.text.len()];
+    if let Some(r) = &selected {
+        cuts.extend([r.start, r.end]);
+    }
     for (r, _) in &line.spans {
         cuts.extend([r.start, r.end]);
     }
@@ -879,7 +1118,10 @@ fn line_highlights(
         }
         let ansi = line.spans.iter().find(|(r, _)| r.start <= a && b <= r.end);
         let is_link = links.iter().any(|l| l.range.start <= a && b <= l.range.end);
-        if ansi.is_none() && !is_link {
+        let is_selected = selected
+            .as_ref()
+            .is_some_and(|r| r.start <= a && b <= r.end);
+        if ansi.is_none() && !is_link && !is_selected {
             continue;
         }
         let mut style = ansi
@@ -892,9 +1134,19 @@ fn line_highlights(
                 ..Default::default()
             });
         }
+        if is_selected {
+            style.background_color = Some(theme.colors.text_selection);
+        }
         out.push((a..b, style));
     }
     out
+}
+
+impl Drop for RunView {
+    fn drop(&mut self) {
+        // Do not leave pytest running when its tab goes away.
+        self.kill();
+    }
 }
 
 impl Focusable for RunView {
@@ -930,7 +1182,20 @@ impl Render for RunView {
             .vertical_scrollbar(&self.tree_scroll);
 
         let line_count = self.shown_output().lines().len();
+        self.line_layouts.clear();
+        let has_selection = self.selection.is_some_and(|s| !s.is_empty());
+        let menu_view = cx.entity().downgrade();
         let output = div()
+            .id("output")
+            .key_context(OUTPUT_CONTEXT)
+            .track_focus(&self.output_focus)
+            .on_action(cx.listener(|this, _: &CopyOutput, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllOutput, _, cx| this.select_all(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = false),
+            )
+            .cursor(CursorStyle::IBeam)
             .size_full()
             .relative()
             .bg(colors.editor_background)
@@ -952,7 +1217,25 @@ impl Render for RunView {
                 .size_full()
                 .py_1(),
             )
-            .vertical_scrollbar(&self.output_scroll);
+            .vertical_scrollbar(&self.output_scroll)
+            .context_menu(move |menu, _, _| {
+                let (copy, all, select) = (menu_view.clone(), menu_view.clone(), menu_view.clone());
+                menu.item(
+                    PopupMenuItem::new("Copy")
+                        .icon(Icon::new(IconName::Copy))
+                        .disabled(!has_selection)
+                        .on_click(move |_, _, cx| {
+                            copy.update(cx, |this, cx| this.copy_selection(cx)).ok();
+                        }),
+                )
+                .item(PopupMenuItem::new("Copy all").on_click(move |_, _, cx| {
+                    all.update(cx, |this, cx| this.copy_all(cx)).ok();
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Select all").on_click(move |_, _, cx| {
+                    select.update(cx, |this, cx| this.select_all(cx)).ok();
+                }))
+            });
 
         let right = div()
             .size_full()

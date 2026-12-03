@@ -20,6 +20,14 @@ in the preview gutter (module, class, test), or with `--run`. The interpreter
 is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
 `python3` on `PATH`) and can be changed from the status bar.
 
+**uv projects** (a `uv.lock` in the root and `uv` on `PATH`, shown as `uv` in
+the status bar): every run first does `uv sync` in the project root, with its
+output in the run's output panel. This happens when the selected interpreter is
+the project environment (`$UV_PROJECT_ENVIRONMENT` or `.venv`) or when that
+environment doesn't exist yet. After a sync that created the environment, the
+interpreter is detected again. If the sync fails, the run stops and pytest is
+not started.
+
 The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 
 | Shortcut         | Action        |
@@ -29,9 +37,23 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl/Cmd+Q       | Quit          |
 | Shift+F10        | Rerun         |
 | Ctrl/Cmd+F2      | Stop run      |
+| Ctrl/Cmd+C       | Copy selected output (also Ctrl+Insert) |
+| Ctrl/Cmd+A       | Select all output |
 
 The theme toggle (sun/moon in the header) is saved to
 `~/.config/pytrine/settings.toml` (platform config dir).
+
+Several projects can be open at once, each in its own tab in the header. Open
+projects, the active one, and the window size, position and state (normal /
+maximized / fullscreen) are saved to `~/.local/share/pytrine/session.toml`
+(platform data dir) and restored on the next start. A project given on the
+command line is opened in addition and made active. On Wayland the compositor
+places windows, so only size and state are restored there.
+
+Each project's UI state is saved there too and restored when the project is
+opened again (also after it was closed): expanded folders and the selected
+item in the explorer, open preview tabs and the active one, the explorer width,
+and an interpreter picked by hand in the status bar. Run tabs are not restored.
 
 ## Layout
 

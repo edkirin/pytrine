@@ -21,6 +21,14 @@ pub struct RunTarget {
     pub args: Vec<String>,
 }
 
+/// Whether and how to run `uv sync` before tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UvSync {
+    pub uv: PathBuf,
+    /// The project environment does not exist yet; `uv sync` creates it.
+    pub creates_venv: bool,
+}
+
 pub enum ProjectEvent {
     RunRequested(RunTarget),
 }
@@ -46,6 +54,12 @@ pub struct Project {
     dirs_with_tests: HashSet<PathBuf>,
     interpreters: Vec<Interpreter>,
     interpreter: Option<usize>,
+    /// The interpreter was picked by the user (not auto-selected).
+    interpreter_chosen: bool,
+    /// Interpreter to pick once detection finishes (restored from the session).
+    restore_interpreter: Option<PathBuf>,
+    /// `uv` executable, when the project is a uv project and uv is installed.
+    uv: Option<PathBuf>,
     detecting_interpreters: bool,
     /// Latest status per test, keyed by `abs_path::qual::name[param]`.
     results: HashMap<String, TestStatus>,
@@ -82,6 +96,11 @@ pub fn key(path: &Path, suffix: Option<&str>) -> String {
 
 impl Project {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let uv = root
+            .join("uv.lock")
+            .is_file()
+            .then(|| pytrine_python::find_on_path("uv"))
+            .flatten();
         let matchers = Matchers::new(&read_config(&root));
         let mut this = Self {
             root,
@@ -93,6 +112,9 @@ impl Project {
             dirs_with_tests: HashSet::new(),
             interpreters: Vec::new(),
             interpreter: None,
+            interpreter_chosen: false,
+            restore_interpreter: None,
+            uv,
             detecting_interpreters: true,
             results: HashMap::new(),
             aggregates: HashMap::new(),
@@ -153,11 +175,61 @@ impl Project {
         self.detecting_interpreters
     }
 
+    pub fn is_uv_project(&self) -> bool {
+        self.uv.is_some()
+    }
+
+    /// The environment `uv sync` manages: `$UV_PROJECT_ENVIRONMENT` or `.venv`.
+    fn uv_environment(&self) -> PathBuf {
+        match std::env::var_os("UV_PROJECT_ENVIRONMENT") {
+            Some(dir) => self.root.join(dir),
+            None => self.root.join(".venv"),
+        }
+    }
+
+    /// `uv sync` is run before tests in uv projects when it would update the
+    /// environment the tests use: the selected interpreter lives in the uv
+    /// project environment, or that environment does not exist yet.
+    pub fn uv_sync_plan(&self) -> Option<UvSync> {
+        let uv = self.uv.clone()?;
+        let env = self.uv_environment();
+        if !env.exists() {
+            return Some(UvSync {
+                uv,
+                creates_venv: true,
+            });
+        }
+        let env = env.canonicalize().unwrap_or(env);
+        let uses_env = self
+            .interpreter()
+            .and_then(|i| i.env_dir.as_ref())
+            .is_some_and(|dir| dir.canonicalize().unwrap_or_else(|_| dir.clone()) == env);
+        uses_env.then_some(UvSync {
+            uv,
+            creates_venv: false,
+        })
+    }
+
     pub fn select_interpreter(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.interpreters.len() {
             self.interpreter = Some(ix);
+            self.interpreter_chosen = true;
             cx.notify();
         }
+    }
+
+    /// Interpreter the user picked, if any (auto-detected ones are not
+    /// remembered, so a new `.venv` is picked up).
+    pub fn chosen_interpreter(&self) -> Option<&PathBuf> {
+        self.interpreter()
+            .filter(|_| self.interpreter_chosen)
+            .map(|i| &i.path)
+            .or(self.restore_interpreter.as_ref())
+    }
+
+    /// Selects `path` when interpreter detection finishes, if it is found.
+    pub fn restore_interpreter(&mut self, path: PathBuf) {
+        self.restore_interpreter = Some(path);
     }
 
     pub fn detect_interpreters(&mut self, cx: &mut Context<Self>) {
@@ -167,7 +239,15 @@ impl Project {
         cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
-                this.interpreter = pytrine_python::preferred(&found);
+                // Keep an interpreter the user picked, if it is still there.
+                let previous = this
+                    .interpreter()
+                    .filter(|_| this.interpreter_chosen)
+                    .map(|i| i.path.clone())
+                    .or_else(|| this.restore_interpreter.take());
+                let kept = previous.and_then(|path| found.iter().position(|i| i.path == path));
+                this.interpreter_chosen = kept.is_some();
+                this.interpreter = kept.or_else(|| pytrine_python::preferred(&found));
                 this.interpreters = found;
                 this.detecting_interpreters = false;
                 cx.notify();
