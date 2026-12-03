@@ -1,0 +1,19 @@
+[package]
+name = "pytrine-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pytrine"
+path = "src/main.rs"
+
+[dependencies]
+pytrine-core.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-highlight.workspace = true

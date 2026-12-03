@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+pytrine-core = { path = "crates/pytrine-core" }
+gpui-kit = { version = "0.12", features = ["tree-sitter-python"] }
+anyhow = "1"
+ignore = "0.4"
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+directories = "6"
+tree-sitter = "0.26"
+tree-sitter-python = "0.25"
+tree-sitter-highlight = "0.26"
+log = "0.4"
+tempfile = "3"
+env_logger = "0.11"
+
+[profile.dev.package."*"]
+opt-level = 2

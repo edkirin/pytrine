@@ -1,0 +1,268 @@
+//! Pytrine's theme: a set of *semantic* colors.
+//!
+//! UI code never hardcodes colors; it asks the active [`Theme`] for a role
+//! (`surface`, `text_muted`, `status_failed`, `syntax.keyword`, ...). Adding a
+//! theme means adding a palette here, not touching components.
+//!
+//! The palette is also pushed into gpui-component's theme so that library
+//! widgets (tree rows, scrollbars, buttons, resize handles) match.
+
+use gpui_kit::component::theme::{Theme as ComponentTheme, ThemeMode};
+use gpui_kit::{App, Global, Hsla, Rgba};
+use pytrine_core::ThemeKind;
+
+fn hex(rgb: u32) -> Hsla {
+    Rgba {
+        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+        b: (rgb & 0xff) as f32 / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
+fn hexa(rgb: u32, alpha: f32) -> Hsla {
+    let mut color = hex(rgb);
+    color.a = alpha;
+    color
+}
+
+/// Colors of UI surfaces and text.
+// Test status colors are used from phase 1 (results, gutter icons).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeColors {
+    /// Main window background (behind the editor/preview).
+    pub background: Hsla,
+    /// Side panels (explorer).
+    pub surface: Hsla,
+    /// Bars: tab bar, title bar, status bar.
+    pub bar: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    pub accent_text: Hsla,
+    /// Selected row in lists/trees.
+    pub selection: Hsla,
+    /// Hovered row or button.
+    pub hover: Hsla,
+    pub tab_active: Hsla,
+    pub tab_active_border: Hsla,
+
+    pub editor_background: Hsla,
+    pub editor_gutter_text: Hsla,
+    pub editor_current_line: Hsla,
+
+    pub icon_folder: Hsla,
+    pub icon_file: Hsla,
+    pub icon_python: Hsla,
+
+    pub status_passed: Hsla,
+    pub status_failed: Hsla,
+    pub status_error: Hsla,
+    pub status_skipped: Hsla,
+    pub status_running: Hsla,
+    pub status_not_run: Hsla,
+}
+
+/// Colors of syntax-highlighted source code.
+#[derive(Debug, Clone, Copy)]
+pub struct SyntaxColors {
+    pub text: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub escape: Hsla,
+    pub number: Hsla,
+    pub comment: Hsla,
+    pub function: Hsla,
+    pub function_builtin: Hsla,
+    pub type_: Hsla,
+    pub constant: Hsla,
+    pub variable_builtin: Hsla,
+    pub property: Hsla,
+    pub decorator: Hsla,
+    pub operator: Hsla,
+    pub punctuation: Hsla,
+}
+
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub kind: ThemeKind,
+    pub colors: ThemeColors,
+    pub syntax: SyntaxColors,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    pub fn new(kind: ThemeKind) -> Self {
+        match kind {
+            ThemeKind::Dark => Self::dark(),
+            ThemeKind::Light => Self::light(),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            kind: ThemeKind::Dark,
+            colors: ThemeColors {
+                background: hex(0x1e1f22),
+                surface: hex(0x2b2d30),
+                bar: hex(0x2b2d30),
+                border: hex(0x1e1f22),
+                text: hex(0xdfe1e5),
+                text_muted: hex(0x868a91),
+                accent: hex(0x3574f0),
+                accent_text: hex(0xffffff),
+                selection: hex(0x2e436e),
+                hover: hex(0x393b40),
+                tab_active: hex(0x1e1f22),
+                tab_active_border: hex(0x3574f0),
+                editor_background: hex(0x1e1f22),
+                editor_gutter_text: hex(0x4b5059),
+                editor_current_line: hex(0x26282e),
+                icon_folder: hex(0xa8adbd),
+                icon_file: hex(0x9da0a8),
+                icon_python: hex(0x548af7),
+                status_passed: hex(0x5fb865),
+                status_failed: hex(0xe55765),
+                status_error: hex(0xf2c55c),
+                status_skipped: hex(0x868a91),
+                status_running: hex(0x3574f0),
+                status_not_run: hex(0x6f737a),
+            },
+            syntax: SyntaxColors {
+                text: hex(0xbcbec4),
+                keyword: hex(0xcf8e6d),
+                string: hex(0x6aab73),
+                escape: hex(0xcf8e6d),
+                number: hex(0x2aacb8),
+                comment: hex(0x7a7e85),
+                function: hex(0x56a8f5),
+                function_builtin: hex(0x8888c6),
+                type_: hex(0xbcbec4),
+                constant: hex(0xc77dbb),
+                variable_builtin: hex(0x94558d),
+                property: hex(0xc77dbb),
+                decorator: hex(0xb3ae60),
+                operator: hex(0xbcbec4),
+                punctuation: hex(0xbcbec4),
+            },
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            kind: ThemeKind::Light,
+            colors: ThemeColors {
+                background: hex(0xffffff),
+                surface: hex(0xf7f8fa),
+                bar: hex(0xf7f8fa),
+                border: hex(0xebecf0),
+                text: hex(0x000000),
+                text_muted: hex(0x6c707e),
+                accent: hex(0x3574f0),
+                accent_text: hex(0xffffff),
+                selection: hex(0xd5e1ff),
+                hover: hex(0xdfe1e5),
+                tab_active: hex(0xffffff),
+                tab_active_border: hex(0x3574f0),
+                editor_background: hex(0xffffff),
+                editor_gutter_text: hex(0xaeb3c2),
+                editor_current_line: hex(0xf5f8fe),
+                icon_folder: hex(0x6c707e),
+                icon_file: hex(0x6c707e),
+                icon_python: hex(0x3574f0),
+                status_passed: hex(0x369650),
+                status_failed: hex(0xdb3b4b),
+                status_error: hex(0xc27d04),
+                status_skipped: hex(0x818594),
+                status_running: hex(0x3574f0),
+                status_not_run: hex(0xa8adbd),
+            },
+            syntax: SyntaxColors {
+                text: hex(0x080808),
+                keyword: hex(0x0033b3),
+                string: hex(0x067d17),
+                escape: hex(0x0037a6),
+                number: hex(0x1750eb),
+                comment: hex(0x8c8c8c),
+                function: hex(0x00627a),
+                function_builtin: hex(0x000080),
+                type_: hex(0x080808),
+                constant: hex(0x871094),
+                variable_builtin: hex(0x94558d),
+                property: hex(0x871094),
+                decorator: hex(0x9e880d),
+                operator: hex(0x080808),
+                punctuation: hex(0x080808),
+            },
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.kind == ThemeKind::Dark
+    }
+}
+
+/// Access to the active theme from any context.
+pub trait ActiveTheme {
+    fn app_theme(&self) -> &Theme;
+}
+
+impl ActiveTheme for App {
+    fn app_theme(&self) -> &Theme {
+        self.global::<Theme>()
+    }
+}
+
+/// Makes `kind` the active theme and refreshes every window.
+pub fn apply(kind: ThemeKind, cx: &mut App) {
+    let theme = Theme::new(kind);
+    sync_component_theme(&theme, cx);
+    cx.set_global(theme);
+    cx.refresh_windows();
+}
+
+/// Pushes the semantic palette into gpui-component's theme.
+fn sync_component_theme(theme: &Theme, cx: &mut App) {
+    let mode = if theme.is_dark() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    ComponentTheme::change(mode, None, cx);
+    let c = theme.colors;
+    ComponentTheme::update(cx, |t| {
+        t.background = c.background;
+        t.foreground = c.text;
+        t.border = c.border;
+        t.muted_foreground = c.text_muted;
+        t.accent = c.hover;
+        t.accent_foreground = c.text;
+        t.selection = hexa(0x3574f0, 0.35);
+        t.ring = c.accent;
+        t.primary = c.accent;
+        t.primary_foreground = c.accent_text;
+        t.list_hover = c.hover;
+        t.list_active = c.selection;
+        t.list_active_border = c.selection;
+        t.list_even = c.surface;
+        t.sidebar = c.surface;
+        t.sidebar_foreground = c.text;
+        t.sidebar_border = c.border;
+        t.title_bar = c.bar;
+        t.title_bar_border = c.border;
+        t.status_bar = c.bar;
+        t.status_bar_border = c.border;
+        t.tab_bar = c.bar;
+        t.tab = c.bar;
+        t.tab_active = c.tab_active;
+        t.tab_foreground = c.text_muted;
+        t.tab_active_foreground = c.text;
+        t.drag_border = c.accent;
+        t.popover = c.surface;
+        t.popover_foreground = c.text;
+    });
+}
