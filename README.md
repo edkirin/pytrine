@@ -45,6 +45,11 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl/Cmd+C       | Copy selected output (also Ctrl+Insert) |
 | Ctrl/Cmd+A       | Select all output |
 
+Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
+links: a click opens the file at that line, and their context menu has *Copy
+path* (relative to the project root) and *Copy path from system root*
+(absolute).
+
 The theme toggle (sun/moon in the header) is saved to
 `~/.config/pytrine/settings.toml` (platform config dir).
 

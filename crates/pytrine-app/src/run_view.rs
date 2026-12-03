@@ -79,6 +79,11 @@ pub struct RunView {
     _ticker: Option<Task<()>>,
     /// Repaints when the project changes (interpreter, worker count).
     _observe_project: Subscription,
+    /// Source link under the last right click in the output, for its menu.
+    context_link: Option<LinkPaths>,
+    /// The last press in the output was not a left click, so link text must
+    /// not treat its release as a click (InteractiveText ignores the button).
+    suppress_link_click: bool,
 }
 
 impl EventEmitter<RunViewEvent> for RunView {}
@@ -115,6 +120,8 @@ impl RunView {
             _task: None,
             _ticker: None,
             _observe_project: observe_project,
+            context_link: None,
+            suppress_link_click: false,
         };
         this.start(cx);
         this
@@ -602,6 +609,27 @@ impl RunView {
         cx.notify();
     }
 
+    /// Paths of the source link at `position` in output line `ix`, if any.
+    fn link_at(&self, ix: usize, position: Point<Pixels>, cx: &App) -> Option<LinkPaths> {
+        let text = self.output_line(ix)?;
+        let layout = self.line_layouts.get(&ix)?;
+        let col = layout.index_for_position(position).ok()?;
+        let link = find_links(text)
+            .into_iter()
+            .find(|l| l.range.contains(&col))?;
+        let absolute = self.resolve(&link.path, cx).or_else(|| {
+            let p = PathBuf::from(&link.path);
+            p.is_absolute().then_some(p)
+        });
+        let root = self.project.read(cx).root();
+        let relative = absolute
+            .as_ref()
+            .and_then(|a| a.strip_prefix(root).ok())
+            .map(|r| r.display().to_string())
+            .unwrap_or(link.path);
+        Some(LinkPaths { relative, absolute })
+    }
+
     fn output_mouse_move(&mut self, ix: usize, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.selecting {
             return;
@@ -675,6 +703,12 @@ impl RunView {
                     this.output_mouse_down(ix, event, window, cx)
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.context_link = this.link_at(ix, event.position, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 this.output_mouse_move(ix, event, cx)
             }));
@@ -687,6 +721,9 @@ impl RunView {
             InteractiveText::new(("out", ix), styled).on_click(ranges, move |i, _, cx| {
                 let link = links[i].clone();
                 view.update(cx, |this, cx| {
+                    if this.suppress_link_click {
+                        return;
+                    }
                     if let Some(path) = this.resolve(&link.path, cx) {
                         cx.emit(RunViewEvent::OpenLocation {
                             path,
@@ -1138,6 +1175,14 @@ fn compose_detail(node: &ResultNode) -> OutputBuffer {
     b
 }
 
+/// A source link's path relative to the project root (as written when it
+/// lies outside the project) and its absolute path, if known.
+#[derive(Clone)]
+struct LinkPaths {
+    relative: String,
+    absolute: Option<PathBuf>,
+}
+
 /// ANSI highlights with clickable links overlaid (sorted, non-overlapping).
 fn line_highlights(
     line: &StyledLine,
@@ -1242,6 +1287,11 @@ impl Render for RunView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),
             )
+            // Before the rows' handlers: a right click off a link has none.
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.context_link = None;
+                this.suppress_link_click = event.button != MouseButton::Left;
+            }))
             .cursor(CursorStyle::IBeam)
             .size_full()
             .relative()
@@ -1265,7 +1315,36 @@ impl Render for RunView {
                 .py_1(),
             )
             .vertical_scrollbar(&self.output_scroll)
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |mut menu, _, cx| {
+                let link = menu_view
+                    .upgrade()
+                    .and_then(|view| view.read(cx).context_link.clone());
+                if let Some(link) = link {
+                    let relative = link.relative.clone();
+                    let absolute = link.absolute.map(|p| p.display().to_string());
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new("Copy path")
+                                .icon(Icon::new(IconName::Copy))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        relative.clone(),
+                                    ))
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Copy path from system root")
+                                .disabled(absolute.is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(path) = &absolute {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path.clone(),
+                                        ))
+                                    }
+                                }),
+                        )
+                        .separator();
+                }
                 let (copy, all, select) = (menu_view.clone(), menu_view.clone(), menu_view.clone());
                 menu.item(
                     PopupMenuItem::new("Copy")
