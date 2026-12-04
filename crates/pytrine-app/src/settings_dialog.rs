@@ -218,6 +218,12 @@ static PAGES: &[Page] = &[
                 "",
                 Kind::Choice(&[("long", "9 sec 809 ms"), ("short", "9.81s")]),
             ),
+            field(
+                "appearance.toolbar_labels",
+                "Toolbar labels",
+                "Text next to the icons of the run toolbar.",
+                Kind::Switch,
+            ),
         ],
     },
     Page {

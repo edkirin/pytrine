@@ -88,6 +88,9 @@ A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
 `line` or `line:column`. The filter above the result tree shows tests whose
 name matches (with their parents and everything below a matching group), and
 the arrow buttons in the run toolbar jump to the previous / next failed test.
+The run toolbar buttons have text labels; *Show labels* in the toolbar's
+right-click menu (or Settings → Appearance → Toolbar labels) switches to icons
+only.
 
 Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
 links: a click opens the file at that line, and their context menu has *Copy

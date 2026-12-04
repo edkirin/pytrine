@@ -1523,7 +1523,11 @@ impl RunView {
         let has_failed = !running && !self.model.failed_nodeids().is_empty();
         let has_failures = self.model.counts().failures() > 0;
         let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(colors.border);
+        let labels = AppSettings::get(cx).appearance.toolbar_labels;
+        // Labelled button text, or none when the toolbar shows icons only.
+        let label = |text: &'static str| labels.then_some(text);
         div()
+            .id("run-toolbar")
             .flex()
             .flex_row()
             .flex_none()
@@ -1534,11 +1538,19 @@ impl RunView {
             .bg(colors.bar)
             .border_b_1()
             .border_color(colors.border)
+            .context_menu(move |menu, _, _| {
+                menu.item(
+                    PopupMenuItem::new("Show labels")
+                        .checked(labels)
+                        .on_click(move |_, _, cx| set_toolbar_labels(!labels, cx)),
+                )
+            })
             .child(
                 Button::new("rerun")
                     .ghost()
                     .small()
                     .icon(Icon::new(ExtraIcon::RotateCcw).text_color(colors.status_passed))
+                    .when_some(label("Rerun"), |b, l| b.label(l))
                     .tooltip("Rerun (Shift+F10)")
                     .on_click(cx.listener(|this, _, _, cx| this.rerun(cx))),
             )
@@ -1547,6 +1559,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(Icon::new(ExtraIcon::RotateCcw).text_color(colors.status_failed))
+                    .when_some(label("Rerun failed"), |b, l| b.label(l))
                     .tooltip("Rerun failed tests")
                     .disabled(!has_failed)
                     .on_click(cx.listener(|this, _, _, cx| this.rerun_failed(cx))),
@@ -1560,6 +1573,7 @@ impl RunView {
                     } else {
                         colors.text_muted
                     }))
+                    .when_some(label("Stop"), |b, l| b.label(l))
                     .tooltip("Stop (click again to kill)")
                     .disabled(!running)
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
@@ -1575,6 +1589,7 @@ impl RunView {
                         colors.text_muted
                     }))
                     .selected(self.watch)
+                    .when_some(label("Watch"), |b, l| b.label(l))
                     .tooltip("Watch mode: run again when Python files change")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_watch(cx))),
             )
@@ -1621,6 +1636,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(Icon::new(ExtraIcon::ClockFading).text_color(colors.text_muted))
+                    .when_some(label("History"), |b, l| b.label(l))
                     .tooltip("Run history")
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.emit(RunViewEvent::ShowHistory {
@@ -1635,6 +1651,7 @@ impl RunView {
                     .small()
                     .icon(Icon::new(IconName::Check).text_color(colors.status_passed))
                     .selected(self.show_passed)
+                    .when_some(label("Passed"), |b, l| b.label(l))
                     .tooltip("Show passed tests")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_passed = !this.show_passed;
@@ -1648,6 +1665,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(IconName::ArrowUp)
+                    .when_some(label("Previous failure"), |b, l| b.label(l))
                     .tooltip("Previous failed test")
                     .disabled(!has_failures)
                     .on_click(cx.listener(|this, _, _, cx| this.select_failure(false, cx))),
@@ -1657,6 +1675,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(IconName::ArrowDown)
+                    .when_some(label("Next failure"), |b, l| b.label(l))
                     .tooltip("Next failed test")
                     .disabled(!has_failures)
                     .on_click(cx.listener(|this, _, _, cx| this.select_failure(true, cx))),
@@ -1667,6 +1686,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(IconName::ChevronsUpDown)
+                    .when_some(label("Expand all"), |b, l| b.label(l))
                     .tooltip("Expand all")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_all_collapsed(false);
@@ -1678,6 +1698,7 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(Icon::new(ExtraIcon::ChevronsDownUp))
+                    .when_some(label("Collapse all"), |b, l| b.label(l))
                     .tooltip("Collapse all")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_all_collapsed(true);
@@ -1693,7 +1714,8 @@ impl RunView {
                         .ghost()
                         .small()
                         .icon(IconName::Copy)
-                        .tooltip("Copy as shell command")
+                        .when_some(label("Copy command"), |b, l| b.label(l))
+                    .tooltip("Copy as shell command")
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                         }),
@@ -2216,4 +2238,11 @@ pub fn format_time(ms: u64) -> String {
         Some(t) => t.format("%b %-d, %H:%M:%S").to_string(),
         None => String::new(),
     }
+}
+
+/// Shows or hides the run toolbar labels (a persisted setting).
+fn set_toolbar_labels(on: bool, cx: &mut App) {
+    let mut table = AppSettings::table(cx).clone();
+    pytrine_core::settings::set_path(&mut table, "appearance.toolbar_labels", on.into());
+    AppSettings::set_table(table, true, cx);
 }
