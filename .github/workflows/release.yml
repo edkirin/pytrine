@@ -91,6 +91,10 @@ jobs:
           cp target/release/pytrine "dist/$name/"
           strip "dist/$name/pytrine"
           cp README.md "dist/$name/"
+          cp assets/pytrine.desktop "dist/$name/"
+          cp assets/icon.svg "dist/$name/pytrine.svg"
+          mkdir -p "dist/$name/icons"
+          cp assets/png/*.png "dist/$name/icons/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 

@@ -236,13 +236,31 @@ cargo clippy --workspace --all-targets
 PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 ```
 
+## Icon and desktop entry
+
+`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
+version for 16–32 px. `assets/png/` has PNG renders (16–512 px). To add
+Pytrine to the application menu on Linux:
+
+```sh
+install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/pytrine.svg
+for s in 16 24 32 48 64 128 256 512; do
+  install -Dm644 assets/png/pytrine-$s.png ~/.local/share/icons/hicolor/${s}x${s}/apps/pytrine.png
+done
+install -Dm644 assets/pytrine.desktop ~/.local/share/applications/pytrine.desktop
+```
+
+`pytrine` must be on `PATH`. The window's app id is `pytrine`, so the desktop
+shows this icon for its windows.
+
 ## CI and releases
 
 GitHub Actions (`.github/`). Feature branches are merged into `develop`
 (the default branch); merging `develop` into `main` makes a release.
 
-- **Pull request into `develop` or `main`** (`pr.yml`): clippy
-  (`-D warnings`) and all tests on the PR branch, including the end-to-end
+- **New commits pushed to a pull request into `develop` or `main`**
+  (`pr.yml`, not when the PR is opened): clippy (`-D warnings`) and all
+  tests on the PR branch, including the end-to-end
   tests against real pytest and pytest-xdist. Merging into `develop` does
   nothing more.
 - **`develop` → `main` PR merged** (`release.yml`):
