@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pytrine
+GenericName=Test Runner
+Comment=GUI test runner for pytest
+Exec=pytrine %f
+Icon=pytrine
+Terminal=false
+Categories=Development;Debugger;
+Keywords=pytest;python;test;
+StartupWMClass=pytrine

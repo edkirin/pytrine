@@ -236,6 +236,23 @@ cargo clippy --workspace --all-targets
 PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 ```
 
+## Icon and desktop entry
+
+`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
+version for 16–32 px. `assets/png/` has PNG renders (16–512 px). To add
+Pytrine to the application menu on Linux:
+
+```sh
+install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/pytrine.svg
+for s in 16 24 32 48 64 128 256 512; do
+  install -Dm644 assets/png/pytrine-$s.png ~/.local/share/icons/hicolor/${s}x${s}/apps/pytrine.png
+done
+install -Dm644 assets/pytrine.desktop ~/.local/share/applications/pytrine.desktop
+```
+
+`pytrine` must be on `PATH`. The window's app id is `pytrine`, so the desktop
+shows this icon for its windows.
+
 ## CI and releases
 
 GitHub Actions (`.github/`). Feature branches are merged into `develop`

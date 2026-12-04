@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Pytrine</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#2B3A55"/>
+      <stop offset="1" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="liquid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4ADE80"/>
+      <stop offset="1" stop-color="#15803D"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F8FAFC"/>
+      <stop offset="1" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <clipPath id="inside">
+      <path d="M212 128 V236 L134 368 Q118 398 152 398 H360 Q394 398 378 368 L300 236 V128 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Tile -->
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#sheen)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="102.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- Flask interior: dark glass, then the liquid -->
+  <g clip-path="url(#inside)">
+    <rect x="100" y="120" width="312" height="290" fill="#0B1220" fill-opacity="0.55"/>
+    <path d="M100 300 Q148 282 196 296 T292 296 T412 290 V410 H100 Z" fill="url(#liquid)"/>
+    <path d="M100 300 Q148 282 196 296 T292 296 T412 290" fill="none" stroke="#BBF7D0" stroke-opacity="0.7" stroke-width="5"/>
+  </g>
+
+  <!-- Bubbles rising from the liquid -->
+  <circle cx="236" cy="262" r="11" fill="#4ADE80" fill-opacity="0.85"/>
+  <circle cx="272" cy="236" r="7.5" fill="#4ADE80" fill-opacity="0.7"/>
+  <circle cx="250" cy="200" r="5.5" fill="#4ADE80" fill-opacity="0.55"/>
+
+  <!-- Glass outline and lip -->
+  <path d="M212 128 V236 L134 368 Q118 398 152 398 H360 Q394 398 378 368 L300 236 V128"
+        fill="none" stroke="url(#glass)" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="182" y="102" width="148" height="30" rx="15" fill="url(#glass)"/>
+
+  <!-- Passing check -->
+  <path d="M206 344 L240 376 L308 312" fill="none" stroke="#FFFFFF" stroke-width="24"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
