@@ -18,6 +18,7 @@ actions!(
         OpenProject,
         ToggleTheme,
         CloseTab,
+        CloseOtherTabs,
         Quit,
         Rerun,
         RerunFailed,
@@ -136,6 +137,13 @@ pub static ACTIONS: &[ActionSpec] = &[
         ToggleTheme
     ),
     spec!("close_tab", "Close tab", "ctrl-w", "cmd-w", CloseTab),
+    spec!(
+        "close_other_tabs",
+        "Close other tabs",
+        "ctrl-shift-w",
+        "cmd-alt-w",
+        CloseOtherTabs
+    ),
     spec!("quit", "Quit", "ctrl-q", "cmd-q", Quit),
 ];
 

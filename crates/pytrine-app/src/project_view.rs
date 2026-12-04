@@ -360,6 +360,28 @@ impl ProjectView {
         cx.notify();
     }
 
+    /// Closes every tab but the active one (runs in them are stopped).
+    pub fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.active_tab else {
+            return;
+        };
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            if ix != active
+                && let Tab::Run(view, _) = tab
+            {
+                view.update(cx, |v, cx| v.stop(cx));
+            }
+        }
+        let kept = self.tabs.remove(active);
+        self.tabs = vec![kept];
+        self.active_tab = Some(0);
+        cx.emit(ProjectViewEvent::StateChanged);
+        cx.notify();
+    }
+
     pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.active_tab {
             self.close_tab(ix, cx);
@@ -385,12 +407,8 @@ impl ProjectView {
             let (icon, title, tooltip): (AnyElement, SharedString, SharedString) = match tab {
                 Tab::Code(view) => {
                     let view = view.read(cx);
-                    let is_python = view.path().extension().is_some_and(|e| e == "py");
-                    let icon = if is_python {
-                        Icon::new(crate::assets::ExtraIcon::FileCode).text_color(colors.icon_python)
-                    } else {
-                        Icon::new(IconName::File).text_color(colors.icon_file)
-                    };
+                    let has_tests = self.project.read(cx).has_tests(view.path());
+                    let icon = crate::file_icons::file_icon(view.path(), has_tests, &colors);
                     let tooltip = view
                         .path()
                         .strip_prefix(&root)

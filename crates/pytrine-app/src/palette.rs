@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Icon, IconName, WindowExt as _,
+    Icon, WindowExt as _,
     command::{Command, CommandItem, CommandState},
 };
 use gpui_kit::*;
@@ -108,6 +108,8 @@ struct Candidate {
     /// Zero-based line to reveal.
     line: Option<usize>,
     is_test: bool,
+    /// A file containing tests.
+    has_tests: bool,
 }
 
 type OnOpen = Rc<dyn Fn(PathBuf, Option<usize>, &mut Window, &mut App)>;
@@ -148,6 +150,7 @@ impl QuickOpen {
                     path: path.clone(),
                     line: None,
                     is_test: false,
+                    has_tests: project.has_tests(&path),
                 });
                 if let Some(tests) = project.tests_in(&path) {
                     let rel = pytrine_discovery::node_path(&root, &path);
@@ -160,6 +163,7 @@ impl QuickOpen {
                             path: path.clone(),
                             line: Some(test.line),
                             is_test: true,
+                            has_tests: false,
                         });
                     }
                 }
@@ -243,11 +247,9 @@ impl Render for QuickOpen {
                 .child(move |_, cx| {
                     let colors = cx.app_theme().colors;
                     let icon = if c.is_test {
-                        Icon::new(ExtraIcon::FlaskConical).text_color(colors.icon_python)
-                    } else if c.path.extension().is_some_and(|e| e == "py") {
-                        Icon::new(ExtraIcon::FileCode).text_color(colors.icon_python)
+                        Icon::new(ExtraIcon::FlaskConical).text_color(colors.icon_test)
                     } else {
-                        Icon::new(IconName::File).text_color(colors.icon_file)
+                        crate::file_icons::file_icon(&c.path, c.has_tests, &colors)
                     };
                     div()
                         .flex()

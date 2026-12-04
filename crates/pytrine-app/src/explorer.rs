@@ -149,10 +149,6 @@ fn to_tree_item(
         )
 }
 
-fn is_python(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "py" || e == "pyi")
-}
-
 /// Icon for a file/folder row given its test state.
 fn row_icon(
     is_dir: bool,
@@ -173,7 +169,7 @@ fn row_icon(
             (
                 ExtraIcon::FolderOpen,
                 if has_tests {
-                    c.icon_python
+                    c.icon_test
                 } else {
                     c.icon_folder
                 },
@@ -182,7 +178,7 @@ fn row_icon(
             (
                 ExtraIcon::Folder,
                 if has_tests {
-                    c.icon_python
+                    c.icon_test
                 } else {
                     c.icon_folder
                 },
@@ -190,20 +186,15 @@ fn row_icon(
         };
         return Icon::new(name).text_color(color);
     }
-    if has_tests {
+    if has_tests && (failed || passed) {
         let (name, color) = if failed {
             (ExtraIcon::FileX, c.status_failed)
-        } else if passed {
-            (ExtraIcon::FileCheck, c.status_passed)
         } else {
-            (ExtraIcon::FlaskConical, c.icon_python)
+            (ExtraIcon::FileCheck, c.status_passed)
         };
-        Icon::new(name).text_color(color)
-    } else if is_python(path) {
-        Icon::new(ExtraIcon::FileCode).text_color(c.icon_python)
-    } else {
-        Icon::new(IconName::File).text_color(c.icon_file)
+        return Icon::new(name).text_color(color);
     }
+    crate::file_icons::file_icon(path, has_tests, c)
 }
 
 impl Render for Explorer {
@@ -280,7 +271,13 @@ impl Render for Explorer {
                             .whitespace_nowrap()
                             .child(chevron)
                             .child(icon.small())
-                            .child(item.label.clone()),
+                            .child(
+                                div()
+                                    .when(has_tests && !is_dir, |d| {
+                                        d.font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .child(item.label.clone()),
+                            ),
                     )
                     .on_click(move |_, _, cx| {
                         if !is_dir {

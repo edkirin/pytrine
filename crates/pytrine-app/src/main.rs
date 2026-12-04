@@ -2,6 +2,7 @@ mod assets;
 mod code_view;
 mod explorer;
 mod external;
+mod file_icons;
 mod history_view;
 mod keymap;
 mod palette;

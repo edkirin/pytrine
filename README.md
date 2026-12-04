@@ -56,6 +56,7 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl+H                   | Cmd+Y          | Run history                 |
 | Ctrl+Alt+E               | Cmd+Option+E   | Open in external editor     |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
+| Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
 | Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected output        |
 | Ctrl+A                   | Cmd+A          | Select all output           |

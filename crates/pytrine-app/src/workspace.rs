@@ -295,6 +295,12 @@ impl Workspace {
         }
     }
 
+    fn close_other_tabs(&mut self, _: &CloseOtherTabs, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project() {
+            project.update(cx, |p, cx| p.close_other_tabs(cx));
+        }
+    }
+
     fn rerun(&mut self, _: &Rerun, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.rerun(cx));
@@ -712,6 +718,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prompt_open_project))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::rerun))
             .on_action(cx.listener(Self::stop_run))
             .on_action(cx.listener(Self::rerun_failed))
