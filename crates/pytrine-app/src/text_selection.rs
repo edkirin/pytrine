@@ -5,6 +5,12 @@
 
 use std::ops::Range;
 
+gpui_kit::actions!(text_selection, [CopySelection, SelectAllText]);
+
+/// Key context of views with selectable text (the output and the source
+/// preview), for the copy / select all bindings.
+pub const TEXT_CONTEXT: &str = "SelectableText";
+
 /// A position: line index and byte offset within the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct TextPos {

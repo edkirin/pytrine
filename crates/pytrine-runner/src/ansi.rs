@@ -26,6 +26,31 @@ impl AnsiStyle {
         *self == Self::default()
     }
 
+    /// The `ESC [ ... m` sequence that sets exactly this style.
+    fn sgr(&self) -> String {
+        let mut params: Vec<String> = vec!["0".into()];
+        for (on, code) in [
+            (self.bold, 1),
+            (self.dim, 2),
+            (self.italic, 3),
+            (self.underline, 4),
+        ] {
+            if on {
+                params.push(code.to_string());
+            }
+        }
+        for (color, base) in [(self.fg, 30u16), (self.bg, 40u16)] {
+            match color {
+                Some(AnsiColor::Basic(c)) if c < 8 => params.push((base + c as u16).to_string()),
+                Some(AnsiColor::Basic(c)) => params.push((base + 60 + (c as u16 - 8)).to_string()),
+                Some(AnsiColor::Indexed(n)) => params.push(format!("{};5;{n}", base + 8)),
+                Some(AnsiColor::Rgb(r, g, b)) => params.push(format!("{};2;{r};{g};{b}", base + 8)),
+                None => {}
+            }
+        }
+        format!("\x1b[{}m", params.join(";"))
+    }
+
     /// Applies the parameters of one `ESC [ ... m` sequence.
     fn apply_sgr(&mut self, params: &[u16]) {
         if params.is_empty() {
@@ -175,6 +200,27 @@ impl OutputBuffer {
         self.lines().is_empty()
     }
 
+    /// The whole buffer as text with ANSI SGR codes, which [`Self::push_str`]
+    /// parses back into the same lines and styles.
+    pub fn to_ansi(&self) -> String {
+        let mut out = String::new();
+        for (i, line) in self.lines().iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let mut pos = 0;
+            for (range, style) in &line.spans {
+                out.push_str(&line.text[pos..range.start]);
+                out.push_str(&style.sgr());
+                out.push_str(&line.text[range.clone()]);
+                out.push_str("\x1b[0m");
+                pos = range.end;
+            }
+            out.push_str(&line.text[pos..]);
+        }
+        out
+    }
+
     /// Plain text of the whole buffer.
     pub fn text(&self) -> String {
         let lines: Vec<&str> = self.lines().iter().map(|l| l.text.as_str()).collect();
@@ -292,6 +338,17 @@ impl OutputBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_round_trip() {
+        let source = "plain \x1b[1;31mbold red\x1b[0m and \x1b[38;5;208;4mindexed\x1b[0m\n\
+                      \x1b[48;2;1;2;3;3mrgb bg\x1b[0m \x1b[92mbright\x1b[0m end\n\
+                      last ž line";
+        let original = OutputBuffer::from_text(source);
+        let restored = OutputBuffer::from_text(&original.to_ansi());
+        assert_eq!(restored.lines(), original.lines());
+        assert!(original.lines()[0].spans.len() >= 2);
+    }
 
     #[test]
     fn parses_colors_across_chunks() {

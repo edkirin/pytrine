@@ -128,6 +128,8 @@ pub struct Appearance {
     pub density: Density,
     pub show_durations: bool,
     pub duration_format: DurationFormat,
+    /// Text labels next to the icons of the run toolbar.
+    pub toolbar_labels: bool,
 }
 
 impl Default for Appearance {
@@ -141,6 +143,7 @@ impl Default for Appearance {
             density: Density::default(),
             show_durations: true,
             duration_format: DurationFormat::default(),
+            toolbar_labels: true,
         }
     }
 }

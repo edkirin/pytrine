@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use pytrine_core::{ProjectState, SameTarget};
-use pytrine_runner::Workers;
+use pytrine_core::{ProjectState, SameTarget, TabRef};
+use pytrine_runner::{TabStore, Workers};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -15,7 +15,7 @@ use gpui_kit::*;
 use crate::code_view::CodeView;
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history_view::{HistoryEvent, HistoryView};
-use crate::project::{Project, ProjectEvent, RunTarget};
+use crate::project::{PanelWidths, Project, ProjectEvent, RunTarget};
 use crate::run_view::{RunView, RunViewEvent};
 use crate::theme::ActiveTheme as _;
 use crate::ui::status_icon;
@@ -57,6 +57,8 @@ pub struct ProjectView {
     chosen_interpreter: Option<PathBuf>,
     /// Last seen worker count, to notice changes.
     workers: Workers,
+    /// Last seen panel widths, to notice changes.
+    panel_widths: PanelWidths,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,11 +71,20 @@ impl ProjectView {
             .as_deref()
             .and_then(Workers::parse)
             .unwrap_or_default();
+        let defaults = PanelWidths::default();
+        let valid = |w: Option<f32>| w.filter(|w| w.is_finite() && *w > 0.);
+        let panel_widths = PanelWidths {
+            run_tree: valid(state.run_tree_width).unwrap_or(defaults.run_tree),
+            history_list: valid(state.history_list_width).unwrap_or(defaults.history_list),
+            file_tests: valid(state.file_tests_width).unwrap_or(defaults.file_tests),
+            file_tests_visible: !state.file_tests_hidden,
+        };
         project.update(cx, |p, cx| {
             if let Some(path) = state.interpreter.clone() {
                 p.restore_interpreter(path);
             }
             p.set_workers(workers, cx);
+            p.set_panel_widths(panel_widths, cx);
         });
         let explorer = cx.new(|cx| Explorer::new(project.clone(), &state, cx));
         let subscriptions = vec![
@@ -97,9 +108,14 @@ impl ProjectView {
                 let project = project.read(cx);
                 let chosen = project.chosen_interpreter().cloned();
                 let workers = project.workers();
-                if chosen != this.chosen_interpreter || workers != this.workers {
+                let widths = project.panel_widths();
+                if chosen != this.chosen_interpreter
+                    || workers != this.workers
+                    || widths != this.panel_widths
+                {
                     this.chosen_interpreter = chosen;
                     this.workers = workers;
+                    this.panel_widths = widths;
                     cx.emit(ProjectViewEvent::StateChanged);
                 }
                 cx.notify()
@@ -117,43 +133,119 @@ impl ProjectView {
                 .unwrap_or(DEFAULT_EXPLORER_WIDTH),
             chosen_interpreter: state.interpreter.clone(),
             workers,
+            panel_widths,
             _subscriptions: subscriptions,
         };
-        for path in state.open_files.iter().filter(|p| p.is_file()) {
-            this.open_file(path.clone(), None, cx);
+        if state.tabs.is_empty() {
+            // Saved before run tabs were kept.
+            for path in state.open_files.iter().filter(|p| p.is_file()) {
+                this.open_file(path.clone(), None, cx);
+            }
+            this.active_tab = state
+                .active_file
+                .and_then(|active| this.code_tab(&active, cx))
+                .or(this.active_tab);
+        } else {
+            this.restore_tabs(&state.tabs, state.active_tab, cx);
         }
-        this.active_tab = state
-            .active_file
-            .and_then(|active| this.code_tab(&active, cx))
-            .or(this.active_tab);
         this
+    }
+
+    /// Reopens saved tabs in order; previews of deleted files and run tabs
+    /// that cannot be read are skipped.
+    fn restore_tabs(&mut self, tabs: &[TabRef], active: Option<usize>, cx: &mut Context<Self>) {
+        let store = TabStore::for_project(self.project.read(cx).root());
+        let mut active_ix = None;
+        for (i, tab) in tabs.iter().enumerate() {
+            match tab {
+                TabRef::File { path } if path.is_file() => self.open_file(path.clone(), None, cx),
+                TabRef::File { .. } => continue,
+                TabRef::Run { name } => {
+                    let snapshot = match store.as_ref().map(|s| s.load(name)) {
+                        Some(Ok(snapshot)) => snapshot,
+                        Some(Err(err)) => {
+                            log::warn!("cannot restore run tab: {err:#}");
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    let project = self.project.clone();
+                    let view = cx.new(|cx| RunView::from_snapshot(project, snapshot, cx));
+                    self.add_run_tab(view, cx);
+                }
+            }
+            if active == Some(i) {
+                active_ix = Some(self.tabs.len() - 1);
+            }
+        }
+        if let Some(ix) = active_ix.or(self.active_tab) {
+            self.active_tab = Some(ix);
+            if let Some(Tab::Run(view, _)) = self.tabs.get(ix) {
+                self.last_run = Some(view.downgrade());
+            }
+        }
+    }
+
+    /// Name of the file a run tab is saved to, unique among open tabs.
+    fn run_tab_name(view: &Entity<RunView>, cx: &App) -> String {
+        format!("{}-{}", view.read(cx).run_id(), view.entity_id())
+    }
+
+    /// Writes the run tabs to the tab store (on exit or when the project
+    /// closes) and deletes saved tabs no longer open.
+    pub fn save_run_tabs(&self, cx: &App) {
+        let Some(store) = TabStore::for_project(self.project.read(cx).root()) else {
+            return;
+        };
+        let mut names = Vec::new();
+        for tab in &self.tabs {
+            if let Tab::Run(view, _) = tab {
+                let name = Self::run_tab_name(view, cx);
+                match store.save(&name, &view.read(cx).snapshot()) {
+                    Ok(()) => names.push(name),
+                    Err(err) => log::warn!("cannot save run tab: {err:#}"),
+                }
+            }
+        }
+        store.retain(&names);
     }
 
     /// State to restore when the project is opened next time.
     pub fn state(&self, cx: &App) -> ProjectState {
         let (expanded, selected) = self.explorer.read(cx).state();
-        let open_files = self
-            .tabs
-            .iter()
-            .filter_map(|t| match t {
-                Tab::Code(v) => Some(v.read(cx).path().clone()),
-                Tab::Run(..) | Tab::History(..) => None,
-            })
-            .collect();
-        let active_file = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
-            Some(Tab::Code(v)) => Some(v.read(cx).path().clone()),
-            _ => None,
-        };
+        // The history tab is not kept; indices are into the kept tabs.
+        let mut tabs = Vec::new();
+        let mut active_tab = None;
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let tab_ref = match tab {
+                Tab::Code(v) => TabRef::File {
+                    path: v.read(cx).path().clone(),
+                },
+                Tab::Run(v, _) => TabRef::Run {
+                    name: Self::run_tab_name(v, cx),
+                },
+                Tab::History(..) => continue,
+            };
+            if self.active_tab == Some(ix) {
+                active_tab = Some(tabs.len());
+            }
+            tabs.push(tab_ref);
+        }
         let project = self.project.read(cx);
         let workers = project.workers();
         ProjectState {
             workers: (workers != Workers::default()).then(|| workers.arg()),
             expanded,
             selected,
-            open_files,
-            active_file,
+            tabs,
+            active_tab,
             explorer_width: Some(self.explorer_width),
+            run_tree_width: Some(project.panel_widths().run_tree),
+            history_list_width: Some(project.panel_widths().history_list),
+            file_tests_width: Some(project.panel_widths().file_tests),
+            file_tests_hidden: !project.panel_widths().file_tests_visible,
             interpreter: project.chosen_interpreter().cloned(),
+            ..Default::default()
         }
     }
 
@@ -307,6 +399,40 @@ impl ProjectView {
                 view.update(cx, |v, cx| v.open_selected_external(window, cx));
             }
             _ => {}
+        }
+    }
+
+    /// Find in the active tab: the preview's file or the run's output.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.open_find(window, cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.open_find(window, cx)),
+            _ => {}
+        }
+    }
+
+    /// Next (or previous) find match in the active preview or output.
+    pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.find_step(forward, window, cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.find_step(forward, window, cx)),
+            _ => {}
+        }
+    }
+
+    /// Soft wrap in the active preview or run output.
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.toggle_soft_wrap(cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.toggle_soft_wrap(cx)),
+            _ => {}
+        }
+    }
+
+    /// Go to line in the active preview.
+    pub fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Tab::Code(view)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            view.update(cx, |v, cx| v.open_go_to_line(window, cx));
         }
     }
 

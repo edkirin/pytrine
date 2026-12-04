@@ -8,7 +8,7 @@ pub enum Workers {
     /// `-n auto`: one worker per CPU core.
     #[default]
     Auto,
-    /// `-n 0`: no workers, tests run in the pytest process.
+    /// No workers: tests run in the pytest process; no `-n` is passed.
     Off,
     /// `-n N`.
     Count(u32),
@@ -33,9 +33,12 @@ impl Workers {
         }
     }
 
-    /// pytest arguments selecting this worker count.
-    pub fn args(self) -> [String; 2] {
-        ["-n".into(), self.arg()]
+    /// pytest arguments selecting this worker count; none when off.
+    pub fn args(self) -> Vec<String> {
+        match self {
+            Self::Off => Vec::new(),
+            _ => vec!["-n".into(), self.arg()],
+        }
     }
 
     /// Choices offered to the user for a machine with `cpus` cores. `current`
@@ -82,6 +85,8 @@ mod tests {
         assert_eq!(Workers::parse("-2"), None);
         assert_eq!(Workers::parse("x"), None);
         assert_eq!(Workers::Auto.args(), ["-n", "auto"]);
+        assert_eq!(Workers::Count(4).args(), ["-n", "4"]);
+        assert!(Workers::Off.args().is_empty());
     }
 
     #[test]

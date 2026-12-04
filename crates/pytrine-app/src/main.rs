@@ -1,14 +1,18 @@
+mod about;
 mod assets;
 mod code_view;
 mod explorer;
 mod external;
 mod file_icons;
+mod file_tests;
+mod fonts;
 mod history_view;
 mod keymap;
 mod palette;
 mod project;
 mod project_view;
 mod run_view;
+mod search_bar;
 mod settings_dialog;
 mod settings_store;
 mod syntax;
@@ -17,6 +21,7 @@ mod theme;
 mod ui;
 mod watcher;
 mod workspace;
+mod wrap;
 
 use std::path::PathBuf;
 
@@ -28,12 +33,15 @@ use crate::workspace::Workspace;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    // Usage: pytrine [PROJECT_DIR [FILE]] [--run TARGET]...
+    // Usage: pytrine [PROJECT_DIR [FILE]] [--run TARGET]... | pytrine --version
     let mut positional = Vec::new();
     let mut runs = Vec::new();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--run" {
+        if arg == "--version" || arg == "-V" {
+            println!("{}", about::long_version());
+            return;
+        } else if arg == "--run" {
             match args.next() {
                 Some(target) => runs.push(target.to_string_lossy().into_owned()),
                 None => {

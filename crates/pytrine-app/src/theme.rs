@@ -7,7 +7,7 @@
 //! The palette is also pushed into gpui-component's theme so that library
 //! widgets (tree rows, scrollbars, buttons, resize handles) match.
 
-use gpui_kit::component::theme::{Theme as ComponentTheme, ThemeMode};
+use gpui_kit::component::theme::{Colorize as _, Theme as ComponentTheme, ThemeMode};
 use std::sync::OnceLock;
 
 use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, px};
@@ -445,7 +445,35 @@ fn sync_component_theme(theme: &Theme, cx: &mut App) {
     };
     ComponentTheme::change(mode, None, cx);
     let c = theme.colors;
+    // Buttons and input borders: shades of the text over the background, so
+    // they sit naturally on every palette.
+    let tint = |amount: f32| c.text.mix_oklab(c.background, amount);
+    let button = tint(0.08);
+    let button_hover = tint(0.14);
+    let button_active = tint(0.20);
+    let control_border = tint(0.18);
+    let accent_hover = c.accent.mix_oklab(c.text, 0.88);
+    let accent_active = c.accent.mix_oklab(c.background, 0.82);
     ComponentTheme::update(cx, |t| {
+        t.button = button;
+        t.button_hover = button_hover;
+        t.button_active = button_active;
+        t.button_foreground = c.text;
+        t.button_secondary = button;
+        t.button_secondary_hover = button_hover;
+        t.button_secondary_active = button_active;
+        t.button_secondary_foreground = c.text;
+        t.secondary = button;
+        t.secondary_hover = button_hover;
+        t.secondary_active = button_active;
+        t.secondary_foreground = c.text;
+        t.button_primary = c.accent;
+        t.button_primary_hover = accent_hover;
+        t.button_primary_active = accent_active;
+        t.button_primary_foreground = c.accent_text;
+        t.primary_hover = accent_hover;
+        t.primary_active = accent_active;
+        t.input = control_border;
         t.background = c.background;
         t.foreground = c.text;
         t.border = c.border;

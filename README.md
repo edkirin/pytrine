@@ -23,7 +23,13 @@ The Makefile wraps the common commands: `make run` (debug build, arguments in
 `make build-release` (binary in `target/release/pytrine`).
 
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
-in the preview gutter (module, class, test), or with `--run`. The interpreter
+in the preview gutter (module, class, test), or with `--run`. A test file preview
+has a *Tests* panel on its left listing the file's classes and test functions
+with their last status: click one to show it in the source, double-click (or
+its ▶ button) to run it. Its toolbar runs the whole file or only its failed
+tests, filters by name, expands / collapses classes and hides the panel
+(Alt+T or *Tests panel* in the preview's context menu brings it back). Its
+width and visibility are kept per project. The interpreter
 is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
 `python3` on `PATH`) and can be changed from the status bar.
 
@@ -37,8 +43,8 @@ not started.
 
 **pytest-xdist:** when the selected interpreter has pytest-xdist installed, the
 run toolbar shows a *Workers* picker (auto, off, or a count up to the number of
-CPUs). The default is `auto`; the choice is passed as `-n` on the next run and
-remembered per project. Results from all workers stream in live.
+CPUs). The default is `auto`; the choice is passed as `-n` on the next run (not
+at all when off) and remembered per project. Results from all workers stream in live.
 
 The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 
@@ -55,17 +61,43 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl+F2                  | Cmd+F2         | Stop run                    |
 | Ctrl+H                   | Cmd+Y          | Run history                 |
 | Ctrl+Alt+E               | Cmd+Option+E   | Open in external editor     |
+| Ctrl+F                   | Cmd+F          | Find in preview / output    |
+| F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
+| Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
+| Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
+| Alt+T                    | Option+T       | Toggle tests panel (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
 | Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
-| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected output        |
-| Ctrl+A                   | Cmd+A          | Select all output           |
+| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected text          |
+| Ctrl+A                   | Cmd+A          | Select all (output, preview) |
 
 *Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
 default shortcut; all actions are in the command palette. Shortcuts can be
 changed on the *Keymap* page of the settings or in the `[keymap]` section of
 the settings file (`rerun = "ctrl-r"`, an empty string unbinds). Conflicts and
 invalid keystrokes are flagged in the dialog.
+
+Text in the preview and in the output is selectable with the mouse (drag,
+double-click for a word, triple-click for a line, Shift+click to extend) and
+copied with Ctrl+C or the context menu. The preview's context menu also has
+*Run* and *Copy pytest node id* on lines with a test, and *Open in external
+editor* at the clicked line.
+
+Soft wrap (Alt+Z, or *Soft wrap* in the context menu) wraps long lines of
+the active preview or run output to the width of the view, breaking after a
+space where possible; it is set per tab.
+
+Find (Ctrl+F) searches the active preview or the run tab's output: matches
+are highlighted, Enter / Shift+Enter (or F3 / Shift+F3, which also reopen a
+closed bar with the last query) move between them, Escape closes the bar.
+A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
+`line` or `line:column`. The filter above the result tree shows tests whose
+name matches (with their parents and everything below a matching group), and
+the arrow buttons in the run toolbar jump to the previous / next failed test.
+The run toolbar buttons have text labels; *Show labels* in the toolbar's
+right-click menu (or Settings → Appearance → Toolbar labels) switches to icons
+only.
 
 Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
 links: a click opens the file at that line, and their context menu has *Copy
@@ -81,8 +113,14 @@ places windows, so only size and state are restored there.
 
 Each project's UI state is saved there too and restored when the project is
 opened again (also after it was closed): expanded folders and the selected
-item in the explorer, open preview tabs and the active one, the explorer width,
-an interpreter picked by hand in the status bar, and the xdist worker count. Run tabs are not restored.
+item in the explorer, the open tabs in order and the active one, the explorer
+width, the width of the result tree (run tabs) and of the run list (history), an interpreter picked by hand in the status bar, and the xdist worker
+count. Run tabs come back with their result tree (every test report, captured
+output included), the process output, and the tree's collapsed nodes,
+selection, name filter, *show passed* and watch mode. They are written to
+`~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
+project is closed; a run still going at that moment is restored as
+interrupted. The history tab is not restored.
 The welcome screen lists recently opened projects. With *Restore the previous
 session* turned off in the settings, the session is not restored.
 
@@ -182,8 +220,12 @@ all child processes.
 
 UI code never hardcodes colors. `pytrine-app/src/theme.rs` defines semantic
 roles (`surface`, `text_muted`, `selection`, `status_failed`, `syntax.keyword`,
-...) with a light and a dark palette, and pushes the palette into
-gpui-component's theme so library widgets match. A new theme is a new palette.
+...) and pushes them into gpui-component's theme so library widgets match.
+Pytrine's own light and dark palettes are defined there in full; the other
+themes (One Dark/Light, GitHub Dark/Light, Dracula, Monokai, Solarized,
+Nord, Gruvbox, Tokyo Night, Catppuccin) are compact specs in
+`theme/palettes.rs` from which every role is derived. A new theme is a new
+spec plus a `ThemeKind` variant; it is chosen in *Settings → Appearance*.
 
 ## Development
 
@@ -193,3 +235,42 @@ cargo clippy --workspace --all-targets
 # end-to-end runner tests need a Python with pytest:
 PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 ```
+
+## CI and releases
+
+GitHub Actions (`.github/`). Feature branches are merged into `develop`
+(the default branch); merging `develop` into `main` makes a release.
+
+- **Pull request into `develop` or `main`** (`pr.yml`): clippy
+  (`-D warnings`) and all tests on the PR branch, including the end-to-end
+  tests against real pytest and pytest-xdist. Merging into `develop` does
+  nothing more.
+- **`develop` → `main` PR merged** (`release.yml`):
+  1. the same tests on `main`;
+  2. bumps the workspace version in `Cargo.toml` / `Cargo.lock` (patch; label
+     the PR `release:minor` or `release:major` for a bigger bump), commits
+     `Release vX.Y.Z` and tags `vX.Y.Z`;
+  3. builds the Linux x86_64 release binary;
+  4. pushes `main` and the tag and publishes the GitHub release
+     (`pytrine-vX.Y.Z-linux-x86_64.tar.gz` with a SHA-256 checksum);
+  5. merges `main` back into `develop`.
+
+  Nothing is pushed unless the tests and the build succeed. PRs into `main`
+  from other branches don't release.
+
+`main` and `develop` are protected by the rulesets in `.github/rulesets/`
+(no direct pushes, no force pushes, no deletion; changes only through pull
+requests). Only deploy keys bypass them, so the release workflow pushes with
+a deploy key:
+
+1. `ssh-keygen -t ed25519 -N "" -C "pytrine-release" -f release_key`
+2. Settings → Deploy keys → *Add deploy key*: paste `release_key.pub`, tick
+   *Allow write access*.
+3. Settings → Secrets and variables → Actions → *New repository secret*:
+   `RELEASE_DEPLOY_KEY` = contents of `release_key`. Delete both key files.
+4. Settings → Actions → General → Workflow permissions: *Read and write*
+   (the GitHub release is created with `GITHUB_TOKEN`).
+5. Settings → Rules → Rulesets → *New ruleset* → *Import a ruleset*:
+   import `protect-main.json` and `protect-develop.json`.
+6. Settings → General → Default branch: `develop`, so new pull requests
+   target it.

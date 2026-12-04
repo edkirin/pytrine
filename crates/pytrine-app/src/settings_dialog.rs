@@ -119,6 +119,8 @@ enum Kind {
         step: f64,
     },
     Choice(&'static [(&'static str, &'static str)]),
+    /// An installed monospace font family; empty = platform default.
+    MonoFont,
 }
 
 struct Field {
@@ -175,8 +177,8 @@ static PAGES: &[Page] = &[
             field(
                 "appearance.mono_font",
                 "Monospace font",
-                "Font of the preview and the output; empty = platform default.",
-                Kind::Text,
+                "Font of the preview and the output.",
+                Kind::MonoFont,
             ),
             field(
                 "appearance.mono_font_size",
@@ -215,6 +217,12 @@ static PAGES: &[Page] = &[
                 "Duration format",
                 "",
                 Kind::Choice(&[("long", "9 sec 809 ms"), ("short", "9.81s")]),
+            ),
+            field(
+                "appearance.toolbar_labels",
+                "Toolbar labels",
+                "Text next to the icons of the run toolbar.",
+                Kind::Switch,
             ),
         ],
     },
@@ -423,7 +431,12 @@ fn value_number(v: &Value) -> f64 {
     }
 }
 
-fn setting_item(draft: &Entity<Draft>, f: &'static Field, project_page: bool) -> SettingItem {
+fn setting_item(
+    draft: &Entity<Draft>,
+    f: &'static Field,
+    project_page: bool,
+    cx: &App,
+) -> SettingItem {
     let key = f.key;
     let scope_of = move |cx: &App, draft: &Entity<Draft>| draft.read(cx).scope_for(project_page);
     let get = {
@@ -548,6 +561,34 @@ fn setting_item(draft: &Entity<Draft>, f: &'static Field, project_page: bool) ->
                         .iter()
                         .map(|(v, l)| (SharedString::from(*v), SharedString::from(*l)))
                         .collect(),
+                    move |cx| value_text(&get(cx)).into(),
+                    move |v: SharedString, cx| set(Value::String(v.to_string()), cx),
+                )
+                .on_reset(dirty, reset),
+            )
+        }
+        Kind::MonoFont => {
+            let set = set.clone();
+            let current = value_text(&get(cx));
+            let mut options: Vec<(SharedString, SharedString)> =
+                vec![("".into(), "Platform default".into())];
+            let families = crate::fonts::monospace_families(cx);
+            // Keep a font set by hand (or no longer installed) selectable.
+            if !current.is_empty() && !families.contains(&current) {
+                options.push((
+                    current.clone().into(),
+                    format!("{current} (not found)").into(),
+                ));
+            }
+            options.extend(
+                families
+                    .iter()
+                    .map(|f| (SharedString::from(f.clone()), SharedString::from(f.clone()))),
+            );
+            SettingItem::new(
+                f.title,
+                SettingField::scrollable_dropdown(
+                    options,
                     move |cx| value_text(&get(cx)).into(),
                     move |v: SharedString, cx| set(Value::String(v.to_string()), cx),
                 )
@@ -724,7 +765,7 @@ fn build_pages(draft: &Entity<Draft>, cx: &App) -> Vec<SettingPage> {
         .map(|page| {
             let mut group = SettingGroup::new();
             for f in page.fields {
-                group = group.item(setting_item(draft, f, page.project));
+                group = group.item(setting_item(draft, f, page.project, cx));
                 if f.key == "editor.external_editor" {
                     group = group.item(editor_presets(draft));
                 }
@@ -894,6 +935,9 @@ impl DialogGeometry {
 
 /// The dialog title: drag it to move the dialog, double-click to restore
 /// the default size and position.
+/// Cancel, Apply and OK share one width.
+const FOOTER_BUTTON_WIDTH: Pixels = px(76.);
+
 fn drag_title(colors: theme::ThemeColors) -> impl IntoElement {
     div()
         .id("settings-drag")
@@ -1024,6 +1068,7 @@ pub fn open(project: Option<Entity<Project>>, window: &mut Window, cx: &mut App)
                     .child(
                         Button::new("settings-cancel")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .label("Cancel")
                             .on_click(move |_, window, cx| {
                                 let _ = &cancel;
@@ -1036,12 +1081,14 @@ pub fn open(project: Option<Entity<Project>>, window: &mut Window, cx: &mut App)
                     .child(
                         Button::new("settings-apply")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .label("Apply")
                             .on_click(move |_, _, cx| apply(&apply_draft, cx)),
                     )
                     .child(
                         Button::new("settings-ok")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .primary()
                             .label("OK")
                             .on_click(move |_, window, cx| {

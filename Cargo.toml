@@ -6,6 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+authors = ["Eden Kirin"]
+repository = "https://github.com/edkirin/pytrine"
 
 [workspace.dependencies]
 pytrine-core = { path = "crates/pytrine-core" }
