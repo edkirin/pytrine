@@ -1,11 +1,12 @@
 name: Pull request
 
-# Tests the head branch of a pull request: feature branches into develop,
-# develop into main.
+# Tests the head branch of a pull request (feature branches into develop,
+# develop into main) when new commits are pushed to it; opening the pull
+# request does not run them.
 on:
   pull_request:
     branches: [develop, main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [synchronize]
 
 permissions:
   contents: read

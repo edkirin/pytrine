@@ -258,8 +258,9 @@ shows this icon for its windows.
 GitHub Actions (`.github/`). Feature branches are merged into `develop`
 (the default branch); merging `develop` into `main` makes a release.
 
-- **Pull request into `develop` or `main`** (`pr.yml`): clippy
-  (`-D warnings`) and all tests on the PR branch, including the end-to-end
+- **New commits pushed to a pull request into `develop` or `main`**
+  (`pr.yml`, not when the PR is opened): clippy (`-D warnings`) and all
+  tests on the PR branch, including the end-to-end
   tests against real pytest and pytest-xdist. Merging into `develop` does
   nothing more.
 - **`develop` → `main` PR merged** (`release.yml`):
