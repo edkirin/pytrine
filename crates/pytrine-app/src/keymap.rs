@@ -35,6 +35,8 @@ actions!(
         FindPrevious,
         GoToLine,
         ToggleSoftWrap,
+        ToggleFileTests,
+        About,
     ]
 );
 
@@ -150,6 +152,13 @@ pub static ACTIONS: &[ActionSpec] = &[
         "alt-z",
         ToggleSoftWrap
     ),
+    spec!(
+        "toggle_file_tests",
+        "Toggle tests panel (preview)",
+        "alt-t",
+        "alt-t",
+        ToggleFileTests
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",
@@ -166,6 +175,7 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-alt-w",
         CloseOtherTabs
     ),
+    spec!("about", "About Pytrine", "", "", About),
     spec!("quit", "Quit", "ctrl-q", "cmd-q", Quit),
 ];
 

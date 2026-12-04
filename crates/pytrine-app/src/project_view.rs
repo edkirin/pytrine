@@ -76,6 +76,8 @@ impl ProjectView {
         let panel_widths = PanelWidths {
             run_tree: valid(state.run_tree_width).unwrap_or(defaults.run_tree),
             history_list: valid(state.history_list_width).unwrap_or(defaults.history_list),
+            file_tests: valid(state.file_tests_width).unwrap_or(defaults.file_tests),
+            file_tests_visible: !state.file_tests_hidden,
         };
         project.update(cx, |p, cx| {
             if let Some(path) = state.interpreter.clone() {
@@ -240,6 +242,8 @@ impl ProjectView {
             explorer_width: Some(self.explorer_width),
             run_tree_width: Some(project.panel_widths().run_tree),
             history_list_width: Some(project.panel_widths().history_list),
+            file_tests_width: Some(project.panel_widths().file_tests),
+            file_tests_hidden: !project.panel_widths().file_tests_visible,
             interpreter: project.chosen_interpreter().cloned(),
             ..Default::default()
         }

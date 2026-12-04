@@ -10,6 +10,7 @@ gpui_kit::assets::icon_assets!(
     [
         FileCode,
         FlaskConical,
+        Info,
         CircleDashed,
         CircleSlash,
         CirclePlay,
@@ -45,6 +46,8 @@ gpui_kit::assets::icon_assets!(
         Notebook,
         Package,
         ScrollText,
+        PanelLeftClose,
+        ListFilter,
     ]
 );
 

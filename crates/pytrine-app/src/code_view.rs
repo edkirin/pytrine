@@ -13,6 +13,7 @@ use std::sync::Arc;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     menu::{ContextMenuExt as _, PopupMenuItem},
+    resizable::{h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,6 +22,7 @@ use pytrine_core::text_search;
 use pytrine_discovery::StaticTest;
 use pytrine_runner::TestStatus;
 
+use crate::file_tests::{FileTests, FileTestsEvent};
 use crate::project::Project;
 use crate::search_bar::{self, SearchBar, SearchBarEvent};
 use crate::syntax::{self, HighlightedLine, Token};
@@ -79,12 +81,20 @@ pub struct CodeView {
     keep_line: Option<usize>,
     /// Width of the text area last frame.
     body_width: Rc<Cell<Pixels>>,
+    /// The file's tests, left of the source (when it has any).
+    tests_panel: Entity<FileTests>,
     _observe: Subscription,
+    _tests_panel_events: Subscription,
 }
 
 impl CodeView {
     pub fn new(path: PathBuf, project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&project, |_, _, cx| cx.notify());
+        let tests_panel = cx.new(|cx| FileTests::new(path.clone(), project.clone(), cx));
+        let tests_panel_events =
+            cx.subscribe(&tests_panel, |this, _, event: &FileTestsEvent, cx| match event {
+                FileTestsEvent::Reveal(line) => this.reveal_line(*line, cx),
+            });
         let mut this = Self {
             path,
             project,
@@ -106,7 +116,9 @@ impl CodeView {
             wrapped: None,
             keep_line: None,
             body_width: Rc::new(Cell::new(px(0.))),
+            tests_panel,
             _observe: observe,
+            _tests_panel_events: tests_panel_events,
         };
         this.reload(cx);
         this
@@ -600,7 +612,9 @@ impl Render for CodeView {
 
         let lines = match &self.content {
             Content::Loading => {
-                return base.child(div().p_4().text_color(colors.text_muted).child("Loading…"));
+                return base
+                    .child(div().p_4().text_color(colors.text_muted).child("Loading…"))
+                    .into_any_element();
             }
             Content::Message(msg) => {
                 return base
@@ -608,7 +622,8 @@ impl Render for CodeView {
                     .items_center()
                     .justify_center()
                     .text_color(colors.text_muted)
-                    .child(msg.clone());
+                    .child(msg.clone())
+                    .into_any_element();
             }
             Content::Lines(lines) => lines.clone(),
         };
@@ -850,6 +865,9 @@ impl Render for CodeView {
                         this.project.clone(),
                     )
                 };
+                let has_tests = project.read(cx).tests_in(&path).is_some();
+                let tests_visible = project.read(cx).panel_widths().file_tests_visible;
+                let panel_project = project.clone();
                 let mut menu = menu;
                 if let Some(mark) = mark {
                     let node_id = mark_node_id(project.read(cx), &path, &mark);
@@ -887,6 +905,15 @@ impl Render for CodeView {
                         wrap_view.update(cx, |this, cx| this.toggle_soft_wrap(cx));
                     },
                 ))
+                .when(has_tests, |menu| {
+                    menu.item(
+                        PopupMenuItem::new("Tests panel")
+                            .checked(tests_visible)
+                            .on_click(move |_, _, cx| {
+                                panel_project.update(cx, |p, cx| p.toggle_file_tests(cx));
+                            }),
+                    )
+                })
                 .item(
                     PopupMenuItem::new("Open in external editor")
                         .icon(Icon::new(crate::assets::ExtraIcon::SquareArrowOutUpRight))
@@ -897,10 +924,38 @@ impl Render for CodeView {
                         }),
                 )
             });
-        base.flex()
+        let code = base
+            .flex()
             .flex_col()
             .when_some(self.bar.as_ref(), |d, (_, bar, _)| d.child(bar.clone()))
-            .child(body)
+            .child(body);
+        let project = self.project.read(cx);
+        let widths = project.panel_widths();
+        if !has_gutter || !widths.file_tests_visible {
+            return code.into_any_element();
+        }
+        h_resizable("file-tests-split")
+            .on_resize({
+                let project = self.project.clone();
+                move |state, _, cx| {
+                    let Some(width) = state.read(cx).sizes().first().copied() else {
+                        return;
+                    };
+                    project.update(cx, |p, cx| {
+                        let mut widths = p.panel_widths();
+                        widths.file_tests = f32::from(width).round();
+                        p.set_panel_widths(widths, cx);
+                    });
+                }
+            })
+            .child(
+                resizable_panel()
+                    .size(px(widths.file_tests))
+                    .size_range(px(160.)..px(800.))
+                    .child(self.tests_panel.clone()),
+            )
+            .child(resizable_panel().child(code))
+            .into_any_element()
     }
 }
 

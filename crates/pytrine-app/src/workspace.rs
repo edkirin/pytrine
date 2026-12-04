@@ -342,6 +342,13 @@ impl Workspace {
         }
     }
 
+    fn toggle_file_tests(&mut self, _: &ToggleFileTests, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_project().cloned() {
+            let project = view.read(cx).project().clone();
+            project.update(cx, |p, cx| p.toggle_file_tests(cx));
+        }
+    }
+
     fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.active_project().cloned() {
             project.update(cx, |p, cx| p.go_to_line(window, cx));
@@ -418,6 +425,10 @@ impl Workspace {
             .active_project()
             .map(|view| view.read(cx).project().clone());
         crate::settings_dialog::open(project, window, cx);
+    }
+
+    fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        crate::about::open(window, cx);
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -552,6 +563,14 @@ impl Workspace {
                     .icon(IconName::Settings)
                     .tooltip("Settings")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            )
+            .child(
+                Button::new("about")
+                    .ghost()
+                    .small()
+                    .icon(crate::assets::ExtraIcon::Info)
+                    .tooltip("About Pytrine")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx)),
             )
     }
 
@@ -755,9 +774,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::toggle_soft_wrap))
+            .on_action(cx.listener(Self::toggle_file_tests))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::about))
             .size_full()
             .flex()
             .flex_col()

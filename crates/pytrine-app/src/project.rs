@@ -49,13 +49,16 @@ pub struct LineFailure {
     owner: String,
 }
 
-/// Widths of resizable panels in logical pixels.
+/// Widths (in logical pixels) and visibility of resizable panels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanelWidths {
     /// The result tree in run tabs.
     pub run_tree: f32,
     /// The run list in the history tab.
     pub history_list: f32,
+    /// The tests panel next to a test file preview.
+    pub file_tests: f32,
+    pub file_tests_visible: bool,
 }
 
 impl Default for PanelWidths {
@@ -63,6 +66,8 @@ impl Default for PanelWidths {
         Self {
             run_tree: 380.,
             history_list: 340.,
+            file_tests: 260.,
+            file_tests_visible: true,
         }
     }
 }
@@ -434,6 +439,13 @@ impl Project {
         }
     }
 
+    /// Shows or hides the tests panel of test file previews.
+    pub fn toggle_file_tests(&mut self, cx: &mut Context<Self>) {
+        let mut widths = self.panel_widths;
+        widths.file_tests_visible = !widths.file_tests_visible;
+        self.set_panel_widths(widths, cx);
+    }
+
     pub fn set_workers(&mut self, workers: Workers, cx: &mut Context<Self>) {
         if workers != self.workers {
             self.workers = workers;
@@ -574,6 +586,7 @@ impl Project {
         }
         self.tests = tests;
     }
+
 
     pub fn tests_in(&self, path: &Path) -> Option<&Arc<Vec<StaticTest>>> {
         self.tests.get(path).filter(|t| !t.is_empty())

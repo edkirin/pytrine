@@ -23,7 +23,13 @@ The Makefile wraps the common commands: `make run` (debug build, arguments in
 `make build-release` (binary in `target/release/pytrine`).
 
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
-in the preview gutter (module, class, test), or with `--run`. The interpreter
+in the preview gutter (module, class, test), or with `--run`. A test file preview
+has a *Tests* panel on its left listing the file's classes and test functions
+with their last status: click one to show it in the source, double-click (or
+its ▶ button) to run it. Its toolbar runs the whole file or only its failed
+tests, filters by name, expands / collapses classes and hides the panel
+(Alt+T or *Tests panel* in the preview's context menu brings it back). Its
+width and visibility are kept per project. The interpreter
 is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
 `python3` on `PATH`) and can be changed from the status bar.
 
@@ -59,6 +65,7 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
 | Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
 | Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
+| Alt+T                    | Option+T       | Toggle tests panel (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
 | Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |

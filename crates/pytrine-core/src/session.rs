@@ -73,6 +73,10 @@ pub struct ProjectState {
     pub run_tree_width: Option<f32>,
     /// Width of the run list in the history tab.
     pub history_list_width: Option<f32>,
+    /// Width of the tests panel next to a test file preview.
+    pub file_tests_width: Option<f32>,
+    /// The tests panel next to test file previews is hidden.
+    pub file_tests_hidden: bool,
     /// Interpreter picked by the user (not auto-detected).
     pub interpreter: Option<PathBuf>,
     /// pytest-xdist worker count (`auto`, `0`, `4`); `None` is the default.
