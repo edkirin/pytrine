@@ -49,6 +49,29 @@ pub struct LineFailure {
     owner: String,
 }
 
+/// Widths (in logical pixels) and visibility of resizable panels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelWidths {
+    /// The result tree in run tabs.
+    pub run_tree: f32,
+    /// The run list in the history tab.
+    pub history_list: f32,
+    /// The tests panel next to a test file preview.
+    pub file_tests: f32,
+    pub file_tests_visible: bool,
+}
+
+impl Default for PanelWidths {
+    fn default() -> Self {
+        Self {
+            run_tree: 380.,
+            history_list: 340.,
+            file_tests: 260.,
+            file_tests_visible: true,
+        }
+    }
+}
+
 pub struct Project {
     root: PathBuf,
     tree: Option<Arc<FsNode>>,
@@ -66,6 +89,9 @@ pub struct Project {
     restore_interpreter: Option<PathBuf>,
     /// pytest-xdist workers, used when the interpreter has xdist.
     workers: Workers,
+    /// Panel widths shared by the run tabs and the history tab (saved
+    /// with the project's layout).
+    panel_widths: PanelWidths,
     /// `uv` executable, when the project is a uv project and uv is installed.
     uv: Option<PathBuf>,
     detecting_interpreters: bool,
@@ -160,6 +186,7 @@ impl Project {
             interpreter_chosen: false,
             restore_interpreter: None,
             workers: Workers::default(),
+            panel_widths: PanelWidths::default(),
             uv,
             detecting_interpreters: true,
             results: HashMap::new(),
@@ -401,6 +428,24 @@ impl Project {
         self.workers
     }
 
+    pub fn panel_widths(&self) -> PanelWidths {
+        self.panel_widths
+    }
+
+    pub fn set_panel_widths(&mut self, widths: PanelWidths, cx: &mut Context<Self>) {
+        if widths != self.panel_widths {
+            self.panel_widths = widths;
+            cx.notify();
+        }
+    }
+
+    /// Shows or hides the tests panel of test file previews.
+    pub fn toggle_file_tests(&mut self, cx: &mut Context<Self>) {
+        let mut widths = self.panel_widths;
+        widths.file_tests_visible = !widths.file_tests_visible;
+        self.set_panel_widths(widths, cx);
+    }
+
     pub fn set_workers(&mut self, workers: Workers, cx: &mut Context<Self>) {
         if workers != self.workers {
             self.workers = workers;
@@ -412,7 +457,7 @@ impl Project {
     /// interpreter has pytest-xdist.
     pub fn parallel_args(&self) -> Vec<String> {
         if self.interpreter().is_some_and(|i| i.has_xdist()) {
-            self.workers.args().into()
+            self.workers.args()
         } else {
             Vec::new()
         }
@@ -541,6 +586,7 @@ impl Project {
         }
         self.tests = tests;
     }
+
 
     pub fn tests_in(&self, path: &Path) -> Option<&Arc<Vec<StaticTest>>> {
         self.tests.get(path).filter(|t| !t.is_empty())

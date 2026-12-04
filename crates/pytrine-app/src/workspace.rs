@@ -47,6 +47,7 @@ impl Workspace {
         let subscriptions = vec![
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)),
             cx.on_app_quit(|this, cx| {
+                this.save_run_tabs(cx);
                 this.record_all_project_states(cx);
                 this.save_session_now();
                 async {}
@@ -56,6 +57,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| {
                 this.record_window(window);
+                this.save_run_tabs(cx);
                 this.record_all_project_states(cx);
                 this.save_session_now();
             })
@@ -189,6 +191,7 @@ impl Workspace {
             return;
         }
         let (view, _) = self.projects.remove(ix);
+        view.read(cx).save_run_tabs(cx);
         self.record_project_state(&view, cx);
         view.update(cx, |p, cx| p.stop_all(cx));
         self.active = match self.active {
@@ -224,6 +227,14 @@ impl Workspace {
         let root = Self::project_root(view, cx);
         let state = view.read(cx).state(cx);
         self.session.project_states.insert(root, state);
+    }
+
+    /// Writes every project's run tabs to disk (output included); done only
+    /// on exit and close, not on every state change.
+    fn save_run_tabs(&self, cx: &App) {
+        for (view, _) in &self.projects {
+            view.read(cx).save_run_tabs(cx);
+        }
     }
 
     fn record_all_project_states(&mut self, cx: &App) {
@@ -307,6 +318,43 @@ impl Workspace {
         }
     }
 
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find(window, cx));
+        }
+    }
+
+    fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find_step(true, window, cx));
+        }
+    }
+
+    fn find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find_step(false, window, cx));
+        }
+    }
+
+    fn toggle_soft_wrap(&mut self, _: &ToggleSoftWrap, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.toggle_soft_wrap(cx));
+        }
+    }
+
+    fn toggle_file_tests(&mut self, _: &ToggleFileTests, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_project().cloned() {
+            let project = view.read(cx).project().clone();
+            project.update(cx, |p, cx| p.toggle_file_tests(cx));
+        }
+    }
+
+    fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.go_to_line(window, cx));
+        }
+    }
+
     fn stop_run(&mut self, _: &StopRun, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.stop(cx));
@@ -379,9 +427,12 @@ impl Workspace {
         crate::settings_dialog::open(project, window, cx);
     }
 
+    fn about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        crate::about::open(window, cx);
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let is_dark = cx.app_theme().kind == pytrine_core::ThemeKind::Dark;
         let mut tabs = div()
             .id("project-tabs")
             .flex()
@@ -498,22 +549,6 @@ impl Workspace {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenProject), cx)),
             )
             .child(
-                Button::new("toggle-theme")
-                    .ghost()
-                    .small()
-                    .icon(if is_dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    })
-                    .tooltip(if is_dark {
-                        "Switch to light theme"
-                    } else {
-                        "Switch to dark theme"
-                    })
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx)),
-            )
-            .child(
                 Button::new("command-palette")
                     .ghost()
                     .small()
@@ -528,6 +563,14 @@ impl Workspace {
                     .icon(IconName::Settings)
                     .tooltip("Settings")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            )
+            .child(
+                Button::new("about")
+                    .ghost()
+                    .small()
+                    .icon(crate::assets::ExtraIcon::Info)
+                    .tooltip("About Pytrine")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx)),
             )
     }
 
@@ -726,9 +769,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_history))
             .on_action(cx.listener(Self::open_external))
             .on_action(cx.listener(Self::reload_project))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::toggle_soft_wrap))
+            .on_action(cx.listener(Self::toggle_file_tests))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::about))
             .size_full()
             .flex()
             .flex_col()

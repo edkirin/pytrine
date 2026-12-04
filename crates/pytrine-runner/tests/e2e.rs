@@ -198,7 +198,7 @@ def test_p(i):
     let handle = start(&RunRequest {
         python,
         cwd: dir.path().to_path_buf(),
-        args: pytrine_runner::Workers::Count(2).args().into(),
+        args: pytrine_runner::Workers::Count(2).args(),
         env: vec![],
     })
     .unwrap();

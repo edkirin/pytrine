@@ -19,19 +19,79 @@ use toml::{Table, Value};
 /// Sections a project's `.pytrine/settings.toml` may override.
 pub const PROJECT_SECTIONS: &[&str] = &["explorer", "editor", "python", "runner"];
 
+/// A color theme. `Light` and `Dark` are Pytrine's own palettes; the rest
+/// follow popular editor themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeKind {
     Light,
     #[default]
     Dark,
+    OneDark,
+    OneLight,
+    GithubDark,
+    GithubLight,
+    Dracula,
+    Monokai,
+    SolarizedDark,
+    SolarizedLight,
+    Nord,
+    GruvboxDark,
+    TokyoNight,
+    CatppuccinMocha,
+    CatppuccinLatte,
 }
 
 impl ThemeKind {
+    /// Every theme as `(settings value, display name)`, in menu order.
+    pub const CHOICES: &'static [(&'static str, &'static str)] = &[
+        ("dark", "Pytrine Dark"),
+        ("light", "Pytrine Light"),
+        ("one_dark", "One Dark"),
+        ("one_light", "One Light"),
+        ("github_dark", "GitHub Dark"),
+        ("github_light", "GitHub Light"),
+        ("dracula", "Dracula"),
+        ("monokai", "Monokai"),
+        ("solarized_dark", "Solarized Dark"),
+        ("solarized_light", "Solarized Light"),
+        ("nord", "Nord"),
+        ("gruvbox_dark", "Gruvbox Dark"),
+        ("tokyo_night", "Tokyo Night"),
+        ("catppuccin_mocha", "Catppuccin Mocha"),
+        ("catppuccin_latte", "Catppuccin Latte"),
+    ];
+
+    pub fn is_dark(self) -> bool {
+        !matches!(
+            self,
+            ThemeKind::Light
+                | ThemeKind::OneLight
+                | ThemeKind::GithubLight
+                | ThemeKind::SolarizedLight
+                | ThemeKind::CatppuccinLatte
+        )
+    }
+
+    /// The light/dark counterpart of the theme; themes without one switch
+    /// to Pytrine's own light or dark theme.
     pub fn toggled(self) -> Self {
         match self {
             ThemeKind::Light => ThemeKind::Dark,
             ThemeKind::Dark => ThemeKind::Light,
+            ThemeKind::OneDark => ThemeKind::OneLight,
+            ThemeKind::OneLight => ThemeKind::OneDark,
+            ThemeKind::GithubDark => ThemeKind::GithubLight,
+            ThemeKind::GithubLight => ThemeKind::GithubDark,
+            ThemeKind::SolarizedDark => ThemeKind::SolarizedLight,
+            ThemeKind::SolarizedLight => ThemeKind::SolarizedDark,
+            ThemeKind::CatppuccinMocha => ThemeKind::CatppuccinLatte,
+            ThemeKind::CatppuccinLatte => ThemeKind::CatppuccinMocha,
+            ThemeKind::Dracula
+            | ThemeKind::Monokai
+            | ThemeKind::Nord
+            | ThemeKind::GruvboxDark
+            | ThemeKind::TokyoNight => ThemeKind::Light,
         }
     }
 }
@@ -68,6 +128,8 @@ pub struct Appearance {
     pub density: Density,
     pub show_durations: bool,
     pub duration_format: DurationFormat,
+    /// Text labels next to the icons of the run toolbar.
+    pub toolbar_labels: bool,
 }
 
 impl Default for Appearance {
@@ -81,6 +143,7 @@ impl Default for Appearance {
             density: Density::default(),
             show_durations: true,
             duration_format: DurationFormat::default(),
+            toolbar_labels: true,
         }
     }
 }
@@ -459,6 +522,20 @@ mod tests {
                 .history_limit,
             7
         );
+    }
+
+    #[test]
+    fn theme_choices_cover_every_theme() {
+        let kinds: Vec<ThemeKind> = ThemeKind::CHOICES
+            .iter()
+            .map(|(id, _)| Value::String(id.to_string()).try_into().unwrap())
+            .collect();
+        for kind in &kinds {
+            assert_eq!(kinds.iter().filter(|k| *k == kind).count(), 1);
+            assert_eq!(kind.toggled().is_dark(), !kind.is_dark(), "{kind:?}");
+        }
+        // Adding a variant without a choice entry fails here.
+        assert_eq!(kinds.len(), 15);
     }
 
     #[test]

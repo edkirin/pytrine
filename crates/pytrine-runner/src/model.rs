@@ -507,13 +507,13 @@ impl RunModel {
     pub fn visible_rows(
         &self,
         is_collapsed: impl Fn(usize) -> bool,
-        filter: impl Fn(&ResultNode) -> bool,
+        filter: impl Fn(usize, &ResultNode) -> bool,
     ) -> Vec<(usize, usize)> {
         let mut rows = Vec::new();
         let mut stack = vec![(Self::ROOT, 0usize)];
         while let Some((ix, depth)) = stack.pop() {
             let node = &self.nodes[ix];
-            if ix != Self::ROOT && !filter(node) {
+            if ix != Self::ROOT && !filter(ix, node) {
                 continue;
             }
             rows.push((ix, depth));
@@ -522,6 +522,58 @@ impl RunModel {
             }
         }
         rows
+    }
+
+    /// Nodes to keep when filtering the tree: those matching `is_match`,
+    /// everything below them, and their ancestors. Indexed by node.
+    pub fn filter_matches(&self, is_match: impl Fn(&ResultNode) -> bool) -> Vec<bool> {
+        let mut keep = vec![false; self.nodes.len()];
+        // Pre-order with a flag for "an ancestor matched".
+        let mut stack = vec![(Self::ROOT, false)];
+        let mut order = Vec::with_capacity(self.nodes.len());
+        while let Some((ix, inherited)) = stack.pop() {
+            let node = &self.nodes[ix];
+            let matched = inherited || (ix != Self::ROOT && is_match(node));
+            keep[ix] = matched;
+            order.push(ix);
+            stack.extend(node.children.iter().map(|&c| (c, matched)));
+        }
+        // Children come after their parent in pre-order, so walking it
+        // backwards propagates matches up to the ancestors.
+        for &ix in order.iter().rev() {
+            if keep[ix]
+                && let Some(parent) = self.nodes[ix].parent
+            {
+                keep[parent] = true;
+            }
+        }
+        keep
+    }
+
+    /// The failed leaf after (or before) `from` in tree order, wrapping
+    /// around; `from` itself is returned only if it is the sole failure.
+    pub fn next_failure(&self, from: usize, forward: bool) -> Option<usize> {
+        let mut stack = vec![Self::ROOT];
+        let mut order = Vec::with_capacity(self.nodes.len());
+        while let Some(ix) = stack.pop() {
+            order.push(ix);
+            stack.extend(self.nodes[ix].children.iter().rev());
+        }
+        let is_failure = |ix: usize| {
+            let node = &self.nodes[ix];
+            node.is_leaf() && node.status.is_failure()
+        };
+        let start = order.iter().position(|&ix| ix == from).unwrap_or(0);
+        let n = order.len();
+        (1..=n)
+            .map(|step| {
+                if forward {
+                    order[(start + step) % n]
+                } else {
+                    order[(start + n - step % n) % n]
+                }
+            })
+            .find(|&ix| is_failure(ix))
     }
 }
 
@@ -587,6 +639,42 @@ mod tests {
     }
 
     #[test]
+    fn filter_keeps_ancestors_and_subtrees() {
+        let mut m = RunModel::new();
+        m.apply(collected(&[
+            "tests/api/test_a.py::TestX::test_one",
+            "tests/api/test_a.py::test_login",
+            "tests/test_b.py::test_two",
+        ]));
+        let keep = m.filter_matches(|n| n.name.contains("login"));
+        let kept = |id: &str| keep[m.find(id).unwrap()];
+        assert!(kept("tests/api/test_a.py::test_login"));
+        assert!(kept("tests/api/test_a.py"));
+        assert!(kept("tests"));
+        assert!(!kept("tests/api/test_a.py::TestX::test_one"));
+        assert!(!kept("tests/test_b.py"));
+
+        let keep = m.filter_matches(|n| n.name == "TestX");
+        assert!(keep[m.find("tests/api/test_a.py::TestX::test_one").unwrap()]);
+    }
+
+    #[test]
+    fn next_failure_wraps_in_tree_order() {
+        let mut m = RunModel::new();
+        let ids = ["t/a.py::test_1", "t/a.py::test_2", "t/b.py::test_3"];
+        m.apply(collected(&ids));
+        m.apply(report(ids[0], Outcome::Failed, 0.1));
+        m.apply(report(ids[1], Outcome::Passed, 0.1));
+        m.apply(report(ids[2], Outcome::Failed, 0.1));
+        let (f1, f3) = (m.find(ids[0]).unwrap(), m.find(ids[2]).unwrap());
+        assert_eq!(m.next_failure(RunModel::ROOT, true), Some(f1));
+        assert_eq!(m.next_failure(f1, true), Some(f3));
+        assert_eq!(m.next_failure(f3, true), Some(f1));
+        assert_eq!(m.next_failure(f1, false), Some(f3));
+        assert_eq!(m.next_failure(RunModel::ROOT, false), Some(f3));
+    }
+
+    #[test]
     fn builds_hierarchy_and_aggregates() {
         let mut m = RunModel::new();
         m.apply(collected(&[
@@ -649,10 +737,10 @@ mod tests {
     fn visible_rows_respect_collapse() {
         let mut m = RunModel::new();
         m.apply(collected(&["a/test_x.py::test_1", "a/test_x.py::test_2"]));
-        assert_eq!(m.visible_rows(|_| false, |_| true).len(), 5);
+        assert_eq!(m.visible_rows(|_| false, |_, _| true).len(), 5);
         let module = m.find("a/test_x.py").unwrap();
-        assert_eq!(m.visible_rows(|ix| ix == module, |_| true).len(), 3);
-        let only_failed = m.visible_rows(|_| false, |n| n.display_status().is_failure());
+        assert_eq!(m.visible_rows(|ix| ix == module, |_, _| true).len(), 3);
+        let only_failed = m.visible_rows(|_| false, |_, n| n.display_status().is_failure());
         assert_eq!(only_failed.len(), 1);
     }
 

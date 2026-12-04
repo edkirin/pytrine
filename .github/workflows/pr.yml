@@ -1,0 +1,20 @@
+name: Pull request
+
+# Tests the head branch of a pull request (feature branches into develop,
+# develop into main) when new commits are pushed to it; opening the pull
+# request does not run them.
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml

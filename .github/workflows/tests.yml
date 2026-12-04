@@ -1,0 +1,44 @@
+name: Tests
+
+# Reusable: called by the PR workflow (feature branch) and the release
+# workflow (main after a merge).
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or SHA to test; empty = the triggering ref.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Clippy and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: test
+
+      # The end-to-end runner test drives real pytest.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install pytest pytest-xdist
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: |
+          export PYTRINE_TEST_PYTHON="$(command -v python)"
+          cargo test --workspace --locked

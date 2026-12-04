@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::*;
 
-use crate::run_view::{CopyOutput, OUTPUT_CONTEXT, SelectAllOutput};
+use crate::text_selection::{CopySelection, SelectAllText, TEXT_CONTEXT};
 
 actions!(
     pytrine,
@@ -30,6 +30,13 @@ actions!(
         ShowHistory,
         OpenInExternalEditor,
         ReloadProject,
+        Find,
+        FindNext,
+        FindPrevious,
+        GoToLine,
+        ToggleSoftWrap,
+        ToggleFileTests,
+        About,
     ]
 );
 
@@ -128,6 +135,30 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-alt-e",
         OpenInExternalEditor
     ),
+    spec!("find", "Find", "ctrl-f", "cmd-f", Find),
+    spec!("find_next", "Find next", "f3", "f3", FindNext),
+    spec!(
+        "find_previous",
+        "Find previous",
+        "shift-f3",
+        "shift-f3",
+        FindPrevious
+    ),
+    spec!("go_to_line", "Go to line", "ctrl-g", "ctrl-g", GoToLine),
+    spec!(
+        "toggle_soft_wrap",
+        "Toggle soft wrap (preview / output)",
+        "alt-z",
+        "alt-z",
+        ToggleSoftWrap
+    ),
+    spec!(
+        "toggle_file_tests",
+        "Toggle tests panel (preview)",
+        "alt-t",
+        "alt-t",
+        ToggleFileTests
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",
@@ -144,6 +175,7 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-alt-w",
         CloseOtherTabs
     ),
+    spec!("about", "About Pytrine", "", "", About),
     spec!("quit", "Quit", "ctrl-q", "cmd-q", Quit),
 ];
 
@@ -202,18 +234,18 @@ pub fn init(overrides: &BTreeMap<String, String>, cx: &mut App) {
             } else {
                 "ctrl-c"
             },
-            CopyOutput,
-            Some(OUTPUT_CONTEXT),
+            CopySelection,
+            Some(TEXT_CONTEXT),
         ),
-        KeyBinding::new("ctrl-insert", CopyOutput, Some(OUTPUT_CONTEXT)),
+        KeyBinding::new("ctrl-insert", CopySelection, Some(TEXT_CONTEXT)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-a"
             } else {
                 "ctrl-a"
             },
-            SelectAllOutput,
-            Some(OUTPUT_CONTEXT),
+            SelectAllText,
+            Some(TEXT_CONTEXT),
         ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

@@ -7,12 +7,14 @@
 //! The palette is also pushed into gpui-component's theme so that library
 //! widgets (tree rows, scrollbars, buttons, resize handles) match.
 
-use gpui_kit::component::theme::{Theme as ComponentTheme, ThemeMode};
+use gpui_kit::component::theme::{Colorize as _, Theme as ComponentTheme, ThemeMode};
 use std::sync::OnceLock;
 
 use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, px};
 use pytrine_core::settings::Appearance;
 use pytrine_core::{Density, ThemeKind};
+
+mod palettes;
 
 fn hex(rgb: u32) -> Hsla {
     Rgba {
@@ -162,6 +164,73 @@ impl Theme {
         match kind {
             ThemeKind::Dark => Self::dark(),
             ThemeKind::Light => Self::light(),
+            other => Self::from_spec(other, palettes::spec(other)),
+        }
+    }
+
+    fn from_spec(kind: ThemeKind, p: palettes::Spec) -> Self {
+        let dark = kind.is_dark();
+        Self {
+            kind,
+            colors: ThemeColors {
+                background: hex(p.bg),
+                surface: hex(p.surface),
+                bar: hex(p.bar),
+                border: hex(p.border),
+                text: hex(p.fg),
+                text_muted: hex(p.muted),
+                accent: hex(p.accent),
+                accent_text: hex(p.accent_text),
+                selection: hex(p.selection),
+                hover: hex(p.hover),
+                tab_active: hex(p.bg),
+                tab_active_border: hex(p.accent),
+                editor_background: hex(p.bg),
+                editor_gutter_text: hex(p.gutter),
+                editor_current_line: hex(p.current_line),
+                icon_folder: hex(p.muted),
+                icon_file: hex(p.muted),
+                icon_python: hex(p.blue),
+                icon_test: hex(p.magenta),
+                icon_config: hex(p.yellow),
+                icon_data: hex(p.cyan),
+                icon_doc: hex(p.blue),
+                icon_media: hex(p.magenta),
+                icon_shell: hex(p.green),
+                icon_web: hex(p.orange),
+                status_passed: hex(p.green),
+                status_failed: hex(p.red),
+                status_error: hex(p.yellow),
+                status_skipped: hex(p.muted),
+                status_running: hex(p.accent),
+                status_not_run: hex(p.gutter),
+                failed_line_background: hexa(p.red, if dark { 0.16 } else { 0.12 }),
+                link: hex(p.blue),
+                progress_track: hex(p.hover),
+                text_selection: hex(p.text_selection),
+            },
+            syntax: SyntaxColors {
+                text: hex(p.syntax.text),
+                keyword: hex(p.syntax.keyword),
+                string: hex(p.syntax.string),
+                escape: hex(p.syntax.escape),
+                number: hex(p.syntax.number),
+                comment: hex(p.syntax.comment),
+                function: hex(p.syntax.function),
+                function_builtin: hex(p.syntax.builtin),
+                type_: hex(p.syntax.type_),
+                constant: hex(p.syntax.constant),
+                variable_builtin: hex(p.syntax.self_),
+                property: hex(p.syntax.property),
+                decorator: hex(p.syntax.decorator),
+                operator: hex(p.syntax.operator),
+                punctuation: hex(p.syntax.text),
+            },
+            metrics: Metrics::default(),
+            terminal: TerminalColors {
+                foreground: hex(p.syntax.text),
+                ansi: p.ansi.map(hex),
+            },
         }
     }
 
@@ -330,7 +399,7 @@ impl Theme {
     }
 
     pub fn is_dark(&self) -> bool {
-        self.kind == ThemeKind::Dark
+        self.kind.is_dark()
     }
 }
 
@@ -376,14 +445,45 @@ fn sync_component_theme(theme: &Theme, cx: &mut App) {
     };
     ComponentTheme::change(mode, None, cx);
     let c = theme.colors;
+    // Buttons and input borders: shades of the text over the background, so
+    // they sit naturally on every palette.
+    let tint = |amount: f32| c.text.mix_oklab(c.background, amount);
+    let button = tint(0.08);
+    let button_hover = tint(0.14);
+    let button_active = tint(0.20);
+    let control_border = tint(0.18);
+    let accent_hover = c.accent.mix_oklab(c.text, 0.88);
+    let accent_active = c.accent.mix_oklab(c.background, 0.82);
     ComponentTheme::update(cx, |t| {
+        t.button = button;
+        t.button_hover = button_hover;
+        t.button_active = button_active;
+        t.button_foreground = c.text;
+        t.button_secondary = button;
+        t.button_secondary_hover = button_hover;
+        t.button_secondary_active = button_active;
+        t.button_secondary_foreground = c.text;
+        t.secondary = button;
+        t.secondary_hover = button_hover;
+        t.secondary_active = button_active;
+        t.secondary_foreground = c.text;
+        t.button_primary = c.accent;
+        t.button_primary_hover = accent_hover;
+        t.button_primary_active = accent_active;
+        t.button_primary_foreground = c.accent_text;
+        t.primary_hover = accent_hover;
+        t.primary_active = accent_active;
+        t.input = control_border;
         t.background = c.background;
         t.foreground = c.text;
         t.border = c.border;
         t.muted_foreground = c.text_muted;
         t.accent = c.hover;
         t.accent_foreground = c.text;
-        t.selection = hexa(0x3574f0, 0.35);
+        t.selection = Hsla {
+            a: 0.35,
+            ..c.accent
+        };
         t.ring = c.accent;
         t.primary = c.accent;
         t.primary_foreground = c.accent_text;

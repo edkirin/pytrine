@@ -136,7 +136,7 @@ fn truncate(s: &mut String, max: usize) {
 }
 
 /// Differences between an older and a newer run.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
     /// Failing now, passing (or absent) before.
     pub newly_failed: Vec<String>,
@@ -202,6 +202,25 @@ pub struct History {
 }
 
 /// Stable 64-bit FNV-1a hash (std's hasher may change between releases).
+/// Directory name for per-project data: the folder name and a hash of the
+/// full path (`myproj-0123456789abcdef`).
+pub(crate) fn project_key(root: &Path) -> String {
+    let name: String = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{name}-{:016x}", fnv1a(root.to_string_lossy().as_bytes()))
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
@@ -221,21 +240,7 @@ impl History {
         let base = directories::ProjectDirs::from("", "", "pytrine")?
             .data_local_dir()
             .join("history");
-        let name: String = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let key = format!("{name}-{:016x}", fnv1a(root.to_string_lossy().as_bytes()));
-        Some(Self::new(base.join(key)))
+        Some(Self::new(base.join(project_key(root))))
     }
 
     fn path(&self, id: u64) -> PathBuf {
