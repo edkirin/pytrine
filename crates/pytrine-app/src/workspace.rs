@@ -381,7 +381,6 @@ impl Workspace {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let is_dark = cx.app_theme().kind == pytrine_core::ThemeKind::Dark;
         let mut tabs = div()
             .id("project-tabs")
             .flex()
@@ -496,22 +495,6 @@ impl Workspace {
                     .icon(IconName::FolderOpen)
                     .label("Open…")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenProject), cx)),
-            )
-            .child(
-                Button::new("toggle-theme")
-                    .ghost()
-                    .small()
-                    .icon(if is_dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    })
-                    .tooltip(if is_dark {
-                        "Switch to light theme"
-                    } else {
-                        "Switch to dark theme"
-                    })
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx)),
             )
             .child(
                 Button::new("command-palette")

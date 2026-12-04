@@ -160,7 +160,7 @@ static PAGES: &[Page] = &[
                 "appearance.theme",
                 "Theme",
                 "Applied immediately.",
-                Kind::Choice(&[("light", "Light"), ("dark", "Dark")]),
+                Kind::Choice(pytrine_core::ThemeKind::CHOICES),
             ),
             field(
                 "appearance.ui_font_size",
