@@ -3,6 +3,7 @@ mod code_view;
 mod explorer;
 mod external;
 mod file_icons;
+mod fonts;
 mod history_view;
 mod keymap;
 mod palette;
