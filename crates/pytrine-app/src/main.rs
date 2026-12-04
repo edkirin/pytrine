@@ -19,6 +19,7 @@ mod theme;
 mod ui;
 mod watcher;
 mod workspace;
+mod wrap;
 
 use std::path::PathBuf;
 

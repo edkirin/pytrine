@@ -30,6 +30,7 @@ use crate::settings_store::AppSettings;
 use crate::text_selection::{CopySelection, SelectAllText, Selection, TEXT_CONTEXT, TextPos};
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::ui::{ansi_highlight, duration_text, status_icon, status_label};
+use crate::wrap::{self, Wrapped};
 
 const MAX_BATCH: usize = 512;
 /// Find in the output stops counting after this many matches.
@@ -117,6 +118,15 @@ pub struct RunView {
     /// What `out_matches` was computed for: selected node, revision, line
     /// count, dropped lines and query.
     out_matches_key: Option<(usize, u64, usize, usize, String)>,
+    /// Soft wrap of the output.
+    soft_wrap: bool,
+    /// Visual rows of the shown output while soft wrap is on.
+    out_wrapped: Wrapped,
+    /// What `out_wrapped` was built for: run, selected node, revision,
+    /// dropped lines (rows are rebuilt when it changes; new lines are added).
+    out_wrap_key: Option<(u64, usize, u64, usize)>,
+    /// Width of the output last frame.
+    out_width: Rc<std::cell::Cell<Pixels>>,
 }
 
 impl EventEmitter<RunViewEvent> for RunView {}
@@ -184,6 +194,10 @@ impl RunView {
             out_matches: Rc::new(Vec::new()),
             out_current: None,
             out_matches_key: None,
+            soft_wrap: false,
+            out_wrapped: Wrapped::default(),
+            out_wrap_key: None,
+            out_width: Rc::new(std::cell::Cell::new(px(0.))),
         }
     }
 
@@ -924,9 +938,10 @@ impl RunView {
     }
 
     fn reveal_output_match(&mut self, cx: &mut Context<Self>) {
-        if let Some(&(line, _)) = self.out_current.and_then(|i| self.out_matches.get(i)) {
+        if let Some((line, range)) = self.out_current.and_then(|i| self.out_matches.get(i)) {
+            let row = self.out_row_of(*line, range.start);
             self.output_scroll
-                .scroll_to_item(line, ScrollStrategy::Center);
+                .scroll_to_item(row, ScrollStrategy::Center);
         }
         self.report_output_matches(cx);
         cx.notify();
@@ -1105,16 +1120,72 @@ impl RunView {
         self.shown_output().lines().get(ix).map(|l| l.text.as_str())
     }
 
-    /// Text position under the mouse in output line `ix`.
-    fn hit(&self, ix: usize, position: Point<Pixels>) -> TextPos {
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        self.soft_wrap = !self.soft_wrap;
+        self.out_wrap_key = None;
+        cx.notify();
+    }
+
+    /// Brings the wrapped rows up to date with the shown output.
+    fn refresh_output_wrap(&mut self, window: &Window, cx: &App) {
+        if !self.soft_wrap {
+            return;
+        }
+        let metrics = cx.app_theme().metrics.clone();
+        // Row padding (px_3) on both sides and the scrollbar.
+        let width = (self.out_width.get() - px(24.) - px(16.)).max(px(0.));
+        let columns = wrap::columns(width, &metrics.mono_font, metrics.mono_size, window);
+        let revision = self.detail.as_ref().map_or(0, |d| d.revision);
+        let mut wrapped = std::mem::take(&mut self.out_wrapped);
+        let buffer = self.shown_output();
+        let key = (self.run_id, self.selected, revision, buffer.dropped_lines());
+        let changed = self.out_wrap_key != Some(key);
+        let lines = buffer.lines();
+        wrapped.update(lines.len(), columns, |i| lines[i].text.as_str(), changed);
+        self.out_wrapped = wrapped;
+        self.out_wrap_key = Some(key);
+    }
+
+    /// Visual rows of the output.
+    fn out_row_count(&self) -> usize {
+        if self.soft_wrap {
+            self.out_wrapped.len()
+        } else {
+            self.shown_output().lines().len()
+        }
+    }
+
+    /// The visual row showing byte `col` of output line `line`.
+    fn out_row_of(&self, line: usize, col: usize) -> usize {
+        if self.soft_wrap {
+            self.out_wrapped.row_of(line, col)
+        } else {
+            line
+        }
+    }
+
+    /// The output line and byte range shown in visual row `row`.
+    fn out_segment(&self, row: usize) -> Option<(usize, Range<usize>)> {
+        if self.soft_wrap {
+            self.out_wrapped.row(row).map(|r| (r.line, r.range()))
+        } else {
+            Some((row, 0..self.output_line(row)?.len()))
+        }
+    }
+
+    /// Text position under the mouse in visual row `row`.
+    fn hit(&self, row: usize, position: Point<Pixels>) -> TextPos {
+        let Some((line, segment)) = self.out_segment(row) else {
+            return TextPos::default();
+        };
         let col = self
             .line_layouts
-            .get(&ix)
+            .get(&row)
             .map(|layout| match layout.index_for_position(position) {
                 Ok(i) | Err(i) => i,
             })
             .unwrap_or(0);
-        TextPos::new(ix, col)
+        TextPos::new(line, segment.start + col)
     }
 
     fn output_mouse_down(
@@ -1126,10 +1197,10 @@ impl RunView {
     ) {
         window.focus(&self.output_focus, cx);
         let pos = self.hit(ix, event.position);
-        let text = self.output_line(ix).unwrap_or_default().to_string();
+        let text = self.output_line(pos.line).unwrap_or_default().to_string();
         self.selection = Some(match event.click_count {
-            2 => Selection::word(ix, &text, pos.col),
-            n if n >= 3 => Selection::line(ix),
+            2 => Selection::word(pos.line, &text, pos.col),
+            n if n >= 3 => Selection::line(pos.line),
             _ => match self.selection {
                 Some(sel) if event.modifiers.shift => Selection {
                     anchor: sel.anchor,
@@ -1142,11 +1213,12 @@ impl RunView {
         cx.notify();
     }
 
-    /// Paths of the source link at `position` in output line `ix`, if any.
-    fn link_at(&self, ix: usize, position: Point<Pixels>, cx: &App) -> Option<LinkPaths> {
-        let text = self.output_line(ix)?;
-        let layout = self.line_layouts.get(&ix)?;
-        let col = layout.index_for_position(position).ok()?;
+    /// Paths of the source link at `position` in visual row `row`, if any.
+    fn link_at(&self, row: usize, position: Point<Pixels>, cx: &App) -> Option<LinkPaths> {
+        let (line, segment) = self.out_segment(row)?;
+        let text = self.output_line(line)?;
+        let layout = self.line_layouts.get(&row)?;
+        let col = segment.start + layout.index_for_position(position).ok()?;
         let link = find_links(text)
             .into_iter()
             .find(|l| l.range.contains(&col))?;
@@ -1208,11 +1280,14 @@ impl RunView {
 
     fn render_output_line(
         &mut self,
-        ix: usize,
+        row: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.app_theme().clone();
+        let Some((ix, segment)) = self.out_segment(row) else {
+            return div().into_any_element();
+        };
         let Some(line) = self.shown_output().lines().get(ix).cloned() else {
             return div().into_any_element();
         };
@@ -1235,9 +1310,24 @@ impl RunView {
                 .collect();
             search_bar::overlay_matches(&line.text, highlights, &line_matches)
         };
-        let styled = StyledText::new(SharedString::from(line.text)).with_highlights(highlights);
-        self.line_layouts.insert(ix, styled.layout().clone());
+        let highlights = wrap::clip(&highlights, &segment);
+        // Links cut by a row break stay clickable on each part.
+        let links: Vec<_> = links
+            .into_iter()
+            .filter_map(|mut l| {
+                let start = l.range.start.max(segment.start);
+                let end = l.range.end.min(segment.end);
+                (start < end).then(|| {
+                    l.range = start - segment.start..end - segment.start;
+                    l
+                })
+            })
+            .collect();
+        let text = SharedString::from(line.text[segment].to_string());
+        let styled = StyledText::new(text).with_highlights(highlights);
+        self.line_layouts.insert(row, styled.layout().clone());
         let _ = window;
+        let ix = row;
         let row = div()
             .id(("out-row", ix))
             .h(cx.app_theme().metrics.mono_line)
@@ -1967,9 +2057,11 @@ impl Render for RunView {
             })
             .child(tree_list);
 
-        let line_count = self.shown_output().lines().len();
+        self.refresh_output_wrap(window, cx);
+        let line_count = self.out_row_count();
         self.line_layouts.clear();
         let has_selection = self.selection.is_some_and(|s| !s.is_empty());
+        let soft_wrap = self.soft_wrap;
         let menu_view = cx.entity().downgrade();
         let output = div()
             .id("output")
@@ -1993,6 +2085,7 @@ impl Render for RunView {
             .font_family(mono)
             .text_size(metrics.mono_size)
             .text_color(theme.terminal.foreground)
+            .child(wrap::width_probe(self.out_width.clone()))
             .child(
                 uniform_list(
                     "output",
@@ -2040,6 +2133,7 @@ impl Render for RunView {
                         .separator();
                 }
                 let (copy, all, select) = (menu_view.clone(), menu_view.clone(), menu_view.clone());
+                let wrap_view = menu_view.clone();
                 menu.item(
                     PopupMenuItem::new("Copy")
                         .icon(Icon::new(IconName::Copy))
@@ -2055,6 +2149,14 @@ impl Render for RunView {
                 .item(PopupMenuItem::new("Select all").on_click(move |_, _, cx| {
                     select.update(cx, |this, cx| this.select_all(cx)).ok();
                 }))
+                .separator()
+                .item(PopupMenuItem::new("Soft wrap").checked(soft_wrap).on_click(
+                    move |_, _, cx| {
+                        wrap_view
+                            .update(cx, |this, cx| this.toggle_soft_wrap(cx))
+                            .ok();
+                    },
+                ))
             });
 
         let right = div()

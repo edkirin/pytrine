@@ -58,6 +58,7 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl+F                   | Cmd+F          | Find in preview / output    |
 | F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
 | Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
+| Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
 | Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
@@ -75,6 +76,10 @@ double-click for a word, triple-click for a line, Shift+click to extend) and
 copied with Ctrl+C or the context menu. The preview's context menu also has
 *Run* and *Copy pytest node id* on lines with a test, and *Open in external
 editor* at the clicked line.
+
+Soft wrap (Alt+Z, or *Soft wrap* in the context menu) wraps long lines of
+the active preview or run output to the width of the view, breaking after a
+space where possible; it is set per tab.
 
 Find (Ctrl+F) searches the active preview or the run tab's output: matches
 are highlighted, Enter / Shift+Enter (or F3 / Shift+F3, which also reopen a

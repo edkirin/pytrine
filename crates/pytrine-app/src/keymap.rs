@@ -34,6 +34,7 @@ actions!(
         FindNext,
         FindPrevious,
         GoToLine,
+        ToggleSoftWrap,
     ]
 );
 
@@ -142,6 +143,13 @@ pub static ACTIONS: &[ActionSpec] = &[
         FindPrevious
     ),
     spec!("go_to_line", "Go to line", "ctrl-g", "ctrl-g", GoToLine),
+    spec!(
+        "toggle_soft_wrap",
+        "Toggle soft wrap (preview / output)",
+        "alt-z",
+        "alt-z",
+        ToggleSoftWrap
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",

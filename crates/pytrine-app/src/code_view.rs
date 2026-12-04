@@ -27,6 +27,7 @@ use crate::syntax::{self, HighlightedLine, Token};
 use crate::text_selection::{CopySelection, SelectAllText, Selection, TEXT_CONTEXT, TextPos};
 use crate::theme::{ActiveTheme as _, SyntaxColors};
 use crate::ui::status_icon_parts;
+use crate::wrap::{self, Wrapped};
 
 /// Files larger than this are not previewed.
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
@@ -71,6 +72,13 @@ pub struct CodeView {
     line_layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
     /// Line under the last right click, for the context menu.
     context_line: Option<usize>,
+    soft_wrap: bool,
+    /// Visual rows while soft wrap is on, and the columns they were made for.
+    wrapped: Option<(usize, Rc<Wrapped>)>,
+    /// Line to show at the top once the rows are rebuilt (soft wrap toggled).
+    keep_line: Option<usize>,
+    /// Width of the text area last frame.
+    body_width: Rc<Cell<Pixels>>,
     _observe: Subscription,
 }
 
@@ -94,6 +102,10 @@ impl CodeView {
             selecting: false,
             line_layouts: Rc::new(RefCell::new(HashMap::new())),
             context_line: None,
+            soft_wrap: false,
+            wrapped: None,
+            keep_line: None,
+            body_width: Rc::new(Cell::new(px(0.))),
             _observe: observe,
         };
         this.reload(cx);
@@ -122,7 +134,8 @@ impl CodeView {
     pub fn reveal_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.highlighted_line = Some(line);
         if matches!(self.content, Content::Lines(_)) {
-            self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+            self.scroll
+                .scroll_to_item(self.row_of(line, 0), ScrollStrategy::Center);
         } else {
             self.pending_scroll = true;
         }
@@ -138,11 +151,17 @@ impl CodeView {
             let content = task.await;
             this.update(cx, |this, cx| {
                 this.content = content;
+                // Rows are rebuilt for the new content on the next frame.
+                this.wrapped = None;
                 if this.pending_scroll
                     && let Some(line) = this.highlighted_line
                 {
                     this.pending_scroll = false;
-                    this.scroll.scroll_to_item(line, ScrollStrategy::Center);
+                    if this.soft_wrap {
+                        this.keep_line = Some(line);
+                    } else {
+                        this.scroll.scroll_to_item(line, ScrollStrategy::Center);
+                    }
                 }
                 if matches!(this.bar, Some((BarKind::Find, ..))) {
                     this.update_matches(false, cx);
@@ -301,8 +320,9 @@ impl CodeView {
     }
 
     fn reveal_current_match(&mut self, cx: &mut Context<Self>) {
-        if let Some(&(line, _)) = self.current_match.and_then(|i| self.matches.get(i)) {
-            self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        if let Some((line, range)) = self.current_match.and_then(|i| self.matches.get(i)) {
+            let row = self.row_of(*line, range.start);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
         self.report_matches(cx);
         cx.notify();
@@ -317,6 +337,30 @@ impl CodeView {
 }
 
 impl CodeView {
+    /// Turns soft wrap on or off, keeping the first visible line in view.
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        self.keep_line = Some(self.first_visible.get());
+        self.soft_wrap = !self.soft_wrap;
+        self.wrapped = None;
+        cx.notify();
+    }
+
+    /// The visual row showing byte `col` of `line`.
+    fn row_of(&self, line: usize, col: usize) -> usize {
+        match &self.wrapped {
+            Some((_, w)) if self.soft_wrap => w.row_of(line, col),
+            _ => line,
+        }
+    }
+
+    /// The line and byte range shown in visual row `row`.
+    fn row_segment(&self, row: usize) -> Option<(usize, Range<usize>)> {
+        match &self.wrapped {
+            Some((_, w)) if self.soft_wrap => w.row(row).map(|r| (r.line, r.range())),
+            _ => Some((row, 0..self.line_text(row)?.len())),
+        }
+    }
+
     fn line_text(&self, ix: usize) -> Option<&str> {
         match &self.content {
             Content::Lines(lines) => lines.get(ix).map(|l| l.text.as_str()),
@@ -324,17 +368,20 @@ impl CodeView {
         }
     }
 
-    /// Text position under the mouse in line `ix`.
-    fn hit(&self, ix: usize, position: Point<Pixels>) -> TextPos {
+    /// Text position under the mouse in visual row `row`.
+    fn hit(&self, row: usize, position: Point<Pixels>) -> TextPos {
+        let Some((line, segment)) = self.row_segment(row) else {
+            return TextPos::default();
+        };
         let col = self
             .line_layouts
             .borrow()
-            .get(&ix)
+            .get(&row)
             .map(|layout| match layout.index_for_position(position) {
                 Ok(i) | Err(i) => i,
             })
             .unwrap_or(0);
-        TextPos::new(ix, col)
+        TextPos::new(line, segment.start + col)
     }
 
     fn mouse_down(
@@ -530,7 +577,7 @@ impl Focusable for CodeView {
 }
 
 impl Render for CodeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.line_layouts.borrow_mut().clear();
         let theme = cx.app_theme().clone();
         let colors = theme.colors;
@@ -597,6 +644,28 @@ impl Render for CodeView {
 
         let digits = lines.len().max(1).to_string().len().max(3);
         let number_width = font_size * 0.62 * digits as f32 + px(16.);
+
+        // Soft wrap: rows for the text width left of the gutter, numbers and
+        // scrollbar.
+        let wrapped = if self.soft_wrap {
+            let left = if has_gutter { px(22.) } else { px(0.) }
+                + if line_numbers { number_width } else { px(12.) };
+            let width = (self.body_width.get() - left - px(16.)).max(px(0.));
+            let columns = wrap::columns(width, &metrics.mono_font, font_size, window);
+            if self.wrapped.as_ref().is_none_or(|(c, _)| *c != columns) {
+                let mut w = Wrapped::default();
+                w.update(lines.len(), columns, |i| lines[i].text.as_str(), true);
+                self.wrapped = Some((columns, Rc::new(w)));
+            }
+            self.wrapped.as_ref().map(|(_, w)| w.clone())
+        } else {
+            None
+        };
+        if let Some(line) = self.keep_line.take() {
+            let row = self.row_of(line, 0);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
+        let row_count = wrapped.as_ref().map_or(lines.len(), |w| w.len());
         let syntax = theme.syntax;
         let highlighted = self.highlighted_line;
         let matches = self.matches.clone();
@@ -610,12 +679,19 @@ impl Render for CodeView {
 
         let list = uniform_list(
             "code-lines",
-            lines.len(),
+            row_count,
             move |range: std::ops::Range<usize>, _window, cx| {
-                first_visible.set(range.start);
+                let line_of_row = |row: usize| wrapped.as_ref().and_then(|w| w.row(row));
+                first_visible.set(line_of_row(range.start).map_or(range.start, |r| r.line));
                 range
-                    .map(|ix| {
+                    .map(|row| {
+                        let (ix, segment) = match line_of_row(row) {
+                            Some(r) => (r.line, r.range()),
+                            None => (row, 0..lines[row].text.len()),
+                        };
                         let line = &lines[ix];
+                        let first_row = segment.start == 0;
+                        let last_row = segment.end == line.text.len();
                         let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = line
                             .spans
                             .iter()
@@ -648,20 +724,22 @@ impl Render for CodeView {
                                 ),
                                 None => highlights,
                             };
-                        let text: SharedString = line.text.clone().into();
+                        let highlights = wrap::clip(&highlights, &segment);
+                        let text: SharedString = line.text[segment].to_string().into();
                         let styled = StyledText::new(text).with_highlights(highlights);
-                        layouts.borrow_mut().insert(ix, styled.layout().clone());
+                        layouts.borrow_mut().insert(row, styled.layout().clone());
                         let (down, right_down, moved) = (view.clone(), view.clone(), view.clone());
-                        let failure = failures.get(&ix).cloned();
+                        let failed = failures.contains_key(&ix);
+                        let failure = failures.get(&ix).filter(|_| last_row).cloned();
                         let gutter = render_gutter_mark(
                             ix,
-                            marks.get(&ix).cloned(),
+                            marks.get(&ix).filter(|_| first_row).cloned(),
                             &path,
                             &project_entity,
                             cx,
                         );
                         div()
-                            .id(ix)
+                            .id(row)
                             .flex()
                             .flex_row()
                             .h(line_height)
@@ -669,7 +747,7 @@ impl Render for CodeView {
                             // text still starts a selection.
                             .min_w_full()
                             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                down.update(cx, |this, cx| this.mouse_down(ix, event, window, cx))
+                                down.update(cx, |this, cx| this.mouse_down(row, event, window, cx))
                                     .ok();
                                 // The body would treat it as a press below the text.
                                 cx.stop_propagation();
@@ -681,16 +759,16 @@ impl Render for CodeView {
                             })
                             .on_mouse_move(move |event, _, cx| {
                                 moved
-                                    .update(cx, |this, cx| this.mouse_move(ix, event, cx))
+                                    .update(cx, |this, cx| this.mouse_move(row, event, cx))
                                     .ok();
                             })
                             .items_center()
                             .whitespace_nowrap()
-                            .when(failure.is_some(), |d| d.bg(colors.failed_line_background))
+                            .when(failed, |d| d.bg(colors.failed_line_background))
                             .when(highlighted == Some(ix), |d| {
                                 d.bg(colors.editor_current_line)
                             })
-                            .when(failure.is_none() && highlighted != Some(ix), |d| {
+                            .when(!failed && highlighted != Some(ix), |d| {
                                 d.hover(|s| s.bg(colors.editor_current_line))
                             })
                             .when(has_gutter, |d| d.child(gutter))
@@ -703,7 +781,9 @@ impl Render for CodeView {
                                         .flex()
                                         .justify_end()
                                         .text_color(colors.editor_gutter_text)
-                                        .child(SharedString::from((ix + 1).to_string())),
+                                        .when(first_row, |d| {
+                                            d.child(SharedString::from((ix + 1).to_string()))
+                                        }),
                                 )
                             })
                             .when(!line_numbers, |d| d.child(div().w(px(12.)).flex_none()))
@@ -751,19 +831,21 @@ impl Render for CodeView {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
                 this.context_line = None;
             }))
+            .child(wrap::width_probe(self.body_width.clone()))
             .child(list)
             .vertical_scrollbar(&self.scroll)
             .context_menu(move |menu, _, cx| {
                 let Some(view) = menu_view.upgrade() else {
                     return menu;
                 };
-                let (line, mark, has_selection, path, project) = {
+                let (line, mark, has_selection, soft_wrap, path, project) = {
                     let this = view.read(cx);
                     let line = this.context_line;
                     (
                         line.unwrap_or_else(|| this.current_line()),
                         line.and_then(|l| this.mark_at(l, cx)),
                         this.has_selection(),
+                        this.soft_wrap,
                         this.path.clone(),
                         this.project.clone(),
                     )
@@ -787,7 +869,7 @@ impl Render for CodeView {
                         ))
                         .separator();
                 }
-                let (copy, select) = (view.clone(), view.clone());
+                let (copy, select, wrap_view) = (view.clone(), view.clone(), view.clone());
                 menu.item(
                     PopupMenuItem::new("Copy")
                         .icon(Icon::new(IconName::Copy))
@@ -800,6 +882,11 @@ impl Render for CodeView {
                     select.update(cx, |this, cx| this.select_all(cx));
                 }))
                 .separator()
+                .item(PopupMenuItem::new("Soft wrap").checked(soft_wrap).on_click(
+                    move |_, _, cx| {
+                        wrap_view.update(cx, |this, cx| this.toggle_soft_wrap(cx));
+                    },
+                ))
                 .item(
                     PopupMenuItem::new("Open in external editor")
                         .icon(Icon::new(crate::assets::ExtraIcon::SquareArrowOutUpRight))

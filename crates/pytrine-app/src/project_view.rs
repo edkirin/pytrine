@@ -399,6 +399,15 @@ impl ProjectView {
         }
     }
 
+    /// Soft wrap in the active preview or run output.
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.toggle_soft_wrap(cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.toggle_soft_wrap(cx)),
+            _ => {}
+        }
+    }
+
     /// Go to line in the active preview.
     pub fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Tab::Code(view)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
