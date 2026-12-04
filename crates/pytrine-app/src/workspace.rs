@@ -165,6 +165,25 @@ impl Workspace {
         }
     }
 
+    /// Moves the project tab at `from` to position `to`; the active project
+    /// stays active.
+    fn move_project(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let len = self.projects.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let active = self
+            .active
+            .and_then(|a| self.projects.get(a))
+            .map(|(v, _)| v.entity_id());
+        let item = self.projects.remove(from);
+        self.projects.insert(to, item);
+        self.active =
+            active.and_then(|id| self.projects.iter().position(|(v, _)| v.entity_id() == id));
+        self.session_changed(cx);
+        cx.notify();
+    }
+
     fn close_project(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.projects.len() {
             return;
@@ -393,7 +412,7 @@ impl Workspace {
                         d.text_color(colors.text_muted)
                             .hover(|s| s.bg(colors.hover))
                     })
-                    .child(name)
+                    .child(name.clone())
                     .child(
                         div()
                             .id(("project-close", ix))
@@ -411,6 +430,31 @@ impl Workspace {
                             })),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.activate_project(ix, cx)))
+                    .on_drag(
+                        DraggedProjectTab {
+                            ix,
+                            name: name.clone(),
+                        },
+                        |tab, _, _, cx| cx.new(|_| tab.clone()),
+                    )
+                    .drag_over::<DraggedProjectTab>(move |style, tab, _, cx| {
+                        if tab.ix == ix {
+                            return style;
+                        }
+                        // A bar on the side the tab will be put on.
+                        let accent = cx.app_theme().colors.accent;
+                        let side = if tab.ix < ix { px(-2.) } else { px(2.) };
+                        style.shadow(vec![BoxShadow {
+                            color: accent,
+                            offset: point(side, px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(0.),
+                            inset: true,
+                        }])
+                    })
+                    .on_drop(cx.listener(move |this, tab: &DraggedProjectTab, _, cx| {
+                        this.move_project(tab.ix, ix, cx);
+                    }))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                             .build(window, cx)
@@ -721,4 +765,31 @@ fn watch_settings_file(cx: &mut Context<Workspace>) -> Option<crate::watcher::Fs
     })
     .detach();
     Some(watcher)
+}
+
+/// A project tab being dragged to a new position; also its drag preview.
+#[derive(Clone)]
+struct DraggedProjectTab {
+    ix: usize,
+    name: SharedString,
+}
+
+impl Render for DraggedProjectTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.app_theme().colors;
+        div()
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px_2p5()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.surface)
+            .shadow_md()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(colors.text)
+            .child(self.name.clone())
+    }
 }

@@ -18,6 +18,10 @@ cargo run --release -- /path/to/project tests/x.py # ...and preview a file
 cargo run --release -- /path/to/project --run tests/ # ...and start a run
 ```
 
+The Makefile wraps the common commands: `make run` (debug build, arguments in
+`ARGS`, e.g. `make run ARGS=/path/to/project`), `make build` and
+`make build-release` (binary in `target/release/pytrine`).
+
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
 in the preview gutter (module, class, test), or with `--run`. The interpreter
 is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
