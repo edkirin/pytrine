@@ -27,18 +27,13 @@ use crate::assets::ExtraIcon;
 use crate::project::{Project, ProjectEvent, RunTarget, UvSync};
 use crate::search_bar::{self, SearchBar, SearchBarEvent};
 use crate::settings_store::AppSettings;
-use crate::text_selection::{Selection, TextPos};
+use crate::text_selection::{CopySelection, SelectAllText, Selection, TEXT_CONTEXT, TextPos};
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::ui::{ansi_highlight, duration_text, status_icon, status_label};
 
 const MAX_BATCH: usize = 512;
 /// Find in the output stops counting after this many matches.
 const MAX_MATCHES: usize = 10_000;
-
-actions!(run_output, [CopyOutput, SelectAllOutput]);
-
-/// Key context of the output panel, for its bindings.
-pub const OUTPUT_CONTEXT: &str = "RunOutput";
 
 pub enum RunViewEvent {
     /// Open a source file at a zero-based line.
@@ -1906,10 +1901,10 @@ impl Render for RunView {
         let menu_view = cx.entity().downgrade();
         let output = div()
             .id("output")
-            .key_context(OUTPUT_CONTEXT)
+            .key_context(TEXT_CONTEXT)
             .track_focus(&self.output_focus)
-            .on_action(cx.listener(|this, _: &CopyOutput, _, cx| this.copy_selection(cx)))
-            .on_action(cx.listener(|this, _: &SelectAllOutput, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all(cx)))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),

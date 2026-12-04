@@ -1,9 +1,9 @@
-//! Read-only source preview with line numbers, syntax highlighting and a
-//! gutter with run / result icons for tests.
+//! Read-only source preview with line numbers, syntax highlighting, a
+//! gutter with run / result icons for tests, and selectable text.
 //!
 //! Rendering is virtualized with `uniform_list`, so large files are cheap.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use pytrine_runner::TestStatus;
 use crate::project::Project;
 use crate::search_bar::{self, SearchBar, SearchBarEvent};
 use crate::syntax::{self, HighlightedLine, Token};
+use crate::text_selection::{CopySelection, SelectAllText, Selection, TEXT_CONTEXT, TextPos};
 use crate::theme::{ActiveTheme as _, SyntaxColors};
 use crate::ui::status_icon_parts;
 
@@ -63,6 +64,13 @@ pub struct CodeView {
     /// Find matches as (line, byte range), in document order.
     matches: Rc<Vec<(usize, Range<usize>)>>,
     current_match: Option<usize>,
+    selection: Option<Selection>,
+    /// A left-button drag is extending the selection.
+    selecting: bool,
+    /// Text layouts of the lines painted last frame, for hit testing.
+    line_layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
+    /// Line under the last right click, for the context menu.
+    context_line: Option<usize>,
     _observe: Subscription,
 }
 
@@ -82,6 +90,10 @@ impl CodeView {
             find_query: String::new(),
             matches: Rc::new(Vec::new()),
             current_match: None,
+            selection: None,
+            selecting: false,
+            line_layouts: Rc::new(RefCell::new(HashMap::new())),
+            context_line: None,
             _observe: observe,
         };
         this.reload(cx);
@@ -304,6 +316,118 @@ impl CodeView {
     }
 }
 
+impl CodeView {
+    fn line_text(&self, ix: usize) -> Option<&str> {
+        match &self.content {
+            Content::Lines(lines) => lines.get(ix).map(|l| l.text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Text position under the mouse in line `ix`.
+    fn hit(&self, ix: usize, position: Point<Pixels>) -> TextPos {
+        let col = self
+            .line_layouts
+            .borrow()
+            .get(&ix)
+            .map(|layout| match layout.index_for_position(position) {
+                Ok(i) | Err(i) => i,
+            })
+            .unwrap_or(0);
+        TextPos::new(ix, col)
+    }
+
+    fn mouse_down(
+        &mut self,
+        ix: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let pos = self.hit(ix, event.position);
+        let text = self.line_text(ix).unwrap_or_default().to_string();
+        self.selection = Some(match event.click_count {
+            2 => Selection::word(ix, &text, pos.col),
+            n if n >= 3 => Selection::line(ix),
+            _ => match self.selection {
+                Some(sel) if event.modifiers.shift => Selection {
+                    anchor: sel.anchor,
+                    head: pos,
+                },
+                _ => Selection::caret(pos),
+            },
+        });
+        self.selecting = event.click_count < 2;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, ix: usize, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
+        let pos = self.hit(ix, event.position);
+        if let Some(sel) = &mut self.selection
+            && sel.head != pos
+        {
+            sel.head = pos;
+            cx.notify();
+        }
+    }
+
+    fn has_selection(&self) -> bool {
+        self.selection.is_some_and(|s| !s.is_empty())
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let text = sel.text(|ix| self.line_text(ix));
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Content::Lines(lines) = &self.content
+            && let Some(last) = lines.last()
+        {
+            self.selection = Some(Selection {
+                anchor: TextPos::new(0, 0),
+                head: TextPos::new(lines.len() - 1, last.text.len()),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The gutter mark of `line` (status left out), if it has one.
+    fn mark_at(&self, line: usize, cx: &App) -> Option<GutterMark> {
+        let tests = self.project.read(cx).tests_in(&self.path)?;
+        if let Some(test) = tests.iter().find(|t| t.line == line) {
+            return Some(GutterMark::Test(test.clone(), None));
+        }
+        (line == 0).then_some(GutterMark::Module(None))
+    }
+}
+
+/// Runs the module or test of a gutter mark.
+fn run_mark(project: &Entity<Project>, path: &Path, mark: &GutterMark, cx: &mut App) {
+    project.update(cx, |p, cx| match mark {
+        GutterMark::Module(_) => p.run_path(path, cx),
+        GutterMark::Test(test, _) => p.run_test(path, test, cx),
+    });
+}
+
+fn mark_node_id(project: &Project, path: &Path, mark: &GutterMark) -> String {
+    match mark {
+        GutterMark::Module(_) => project.node_id(path),
+        GutterMark::Test(test, _) => project.test_node_id(path, test),
+    }
+}
+
 /// Parses `line` or `line:column` (one-based) into a zero-based line,
 /// clamped to the file.
 fn parse_line(query: &str, lines: usize) -> Option<usize> {
@@ -379,6 +503,7 @@ impl Focusable for CodeView {
 
 impl Render for CodeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.line_layouts.borrow_mut().clear();
         let theme = cx.app_theme().clone();
         let colors = theme.colors;
         let metrics = theme.metrics.clone();
@@ -390,6 +515,9 @@ impl Render for CodeView {
 
         let base = div()
             .track_focus(&self.focus)
+            .key_context(TEXT_CONTEXT)
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all(cx)))
             .size_full()
             .bg(colors.editor_background)
             .font_family(mono)
@@ -446,6 +574,9 @@ impl Render for CodeView {
         let matches = self.matches.clone();
         let current_match = self.current_match;
         let (match_bg, current_match_bg) = search_bar::match_colors(&colors);
+        let selection = self.selection;
+        let layouts = self.line_layouts.clone();
+        let view = cx.entity().downgrade();
         let path = self.path.clone();
         let project_entity = self.project.clone();
 
@@ -480,7 +611,19 @@ impl Render for CodeView {
                             .collect();
                         let highlights =
                             search_bar::overlay_matches(&line.text, highlights, &line_matches);
+                        let highlights =
+                            match selection.and_then(|s| s.range_in_line(ix, &line.text)) {
+                                Some(r) => search_bar::overlay_matches(
+                                    &line.text,
+                                    highlights,
+                                    &[(r, colors.text_selection)],
+                                ),
+                                None => highlights,
+                            };
                         let text: SharedString = line.text.clone().into();
+                        let styled = StyledText::new(text).with_highlights(highlights);
+                        layouts.borrow_mut().insert(ix, styled.layout().clone());
+                        let (down, right_down, moved) = (view.clone(), view.clone(), view.clone());
                         let failure = failures.get(&ix).cloned();
                         let gutter = render_gutter_mark(
                             ix,
@@ -494,6 +637,20 @@ impl Render for CodeView {
                             .flex()
                             .flex_row()
                             .h(line_height)
+                            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                down.update(cx, |this, cx| this.mouse_down(ix, event, window, cx))
+                                    .ok();
+                            })
+                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                right_down
+                                    .update(cx, |this, _| this.context_line = Some(ix))
+                                    .ok();
+                            })
+                            .on_mouse_move(move |event, _, cx| {
+                                moved
+                                    .update(cx, |this, cx| this.mouse_move(ix, event, cx))
+                                    .ok();
+                            })
                             .items_center()
                             .whitespace_nowrap()
                             .when(failure.is_some(), |d| d.bg(colors.failed_line_background))
@@ -521,7 +678,8 @@ impl Render for CodeView {
                                 div()
                                     .flex_none()
                                     .text_color(syntax.text)
-                                    .child(StyledText::new(text).with_highlights(highlights)),
+                                    .cursor(CursorStyle::IBeam)
+                                    .child(styled),
                             )
                             .when_some(failure, |d, msg| {
                                 d.child(
@@ -540,12 +698,79 @@ impl Render for CodeView {
         .track_scroll(&self.scroll)
         .size_full();
 
+        let menu_view = cx.entity().downgrade();
         let body = div()
+            .id("code-body")
             .relative()
             .flex_1()
             .min_h_0()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = false),
+            )
+            // Before the rows' handlers: a right click below the last line has none.
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.context_line = None;
+            }))
             .child(list)
-            .vertical_scrollbar(&self.scroll);
+            .vertical_scrollbar(&self.scroll)
+            .context_menu(move |menu, _, cx| {
+                let Some(view) = menu_view.upgrade() else {
+                    return menu;
+                };
+                let (line, mark, has_selection, path, project) = {
+                    let this = view.read(cx);
+                    let line = this.context_line;
+                    (
+                        line.unwrap_or_else(|| this.current_line()),
+                        line.and_then(|l| this.mark_at(l, cx)),
+                        this.has_selection(),
+                        this.path.clone(),
+                        this.project.clone(),
+                    )
+                };
+                let mut menu = menu;
+                if let Some(mark) = mark {
+                    let node_id = mark_node_id(project.read(cx), &path, &mark);
+                    let (run_project, run_path) = (project.clone(), path.clone());
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new("Run")
+                                .icon(Icon::new(IconName::Play))
+                                .on_click(move |_, _, cx| {
+                                    run_mark(&run_project, &run_path, &mark, cx)
+                                }),
+                        )
+                        .item(PopupMenuItem::new("Copy pytest node id").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(node_id.clone()))
+                            },
+                        ))
+                        .separator();
+                }
+                let (copy, select) = (view.clone(), view.clone());
+                menu.item(
+                    PopupMenuItem::new("Copy")
+                        .icon(Icon::new(IconName::Copy))
+                        .disabled(!has_selection)
+                        .on_click(move |_, _, cx| {
+                            copy.update(cx, |this, cx| this.copy_selection(cx));
+                        }),
+                )
+                .item(PopupMenuItem::new("Select all").on_click(move |_, _, cx| {
+                    select.update(cx, |this, cx| this.select_all(cx));
+                }))
+                .separator()
+                .item(
+                    PopupMenuItem::new("Open in external editor")
+                        .icon(Icon::new(crate::assets::ExtraIcon::SquareArrowOutUpRight))
+                        .on_click(move |_, window, cx| {
+                            let command =
+                                project.read(cx).settings().editor.external_editor.clone();
+                            crate::external::open_in_editor(&command, &path, line + 1, window, cx);
+                        }),
+                )
+            });
         base.flex()
             .flex_col()
             .when_some(self.bar.as_ref(), |d, (_, bar, _)| d.child(bar.clone()))
@@ -584,30 +809,11 @@ fn render_gutter_mark(
             Icon::new(name).text_color(color)
         }
     };
-    let (tooltip, node_id): (SharedString, String) = {
-        let p = project.read(cx);
-        match &mark {
-            GutterMark::Module(_) => ("Run all tests in this file".into(), p.node_id(path)),
-            GutterMark::Test(test, _) => (
-                format!("Run {}", test.name()).into(),
-                p.test_node_id(path, test),
-            ),
-        }
+    let tooltip: SharedString = match &mark {
+        GutterMark::Module(_) => "Run all tests in this file".into(),
+        GutterMark::Test(test, _) => format!("Run {}", test.name()).into(),
     };
-
-    let run = {
-        let project = project.clone();
-        let path = path.to_path_buf();
-        let mark = mark.clone();
-        move |cx: &mut App| {
-            project.update(cx, |p, cx| match &mark {
-                GutterMark::Module(_) => p.run_path(&path, cx),
-                GutterMark::Test(test, _) => p.run_test(&path, test, cx),
-            });
-        }
-    };
-    let run_menu = run.clone();
-    let (external_project, external_path) = (project.clone(), path.to_path_buf());
+    let (project, path) = (project.clone(), path.to_path_buf());
     cell.child(
         div()
             .id(("gutter", ix))
@@ -619,33 +825,7 @@ fn render_gutter_mark(
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
-            .on_click(move |_, _, cx| run(cx))
-            .context_menu(move |menu, _, _| {
-                let run = run_menu.clone();
-                let node_id = node_id.clone();
-                let (project, path) = (external_project.clone(), external_path.clone());
-                menu.item(
-                    PopupMenuItem::new("Run")
-                        .icon(Icon::new(IconName::Play))
-                        .on_click(move |_, _, cx| run(cx)),
-                )
-                .item(
-                    PopupMenuItem::new("Copy pytest node id")
-                        .icon(Icon::new(IconName::Copy))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(node_id.clone()))
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new("Open in external editor")
-                        .icon(Icon::new(crate::assets::ExtraIcon::SquareArrowOutUpRight))
-                        .on_click(move |_, window, cx| {
-                            let command =
-                                project.read(cx).settings().editor.external_editor.clone();
-                            crate::external::open_in_editor(&command, &path, ix + 1, window, cx);
-                        }),
-                )
-            }),
+            .on_click(move |_, _, cx| run_mark(&project, &path, &mark, cx)),
     )
     .into_any_element()
 }

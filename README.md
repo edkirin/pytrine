@@ -61,14 +61,20 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl+W                   | Cmd+W          | Close tab                   |
 | Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
-| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected output        |
-| Ctrl+A                   | Cmd+A          | Select all output           |
+| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected text          |
+| Ctrl+A                   | Cmd+A          | Select all (output, preview) |
 
 *Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
 default shortcut; all actions are in the command palette. Shortcuts can be
 changed on the *Keymap* page of the settings or in the `[keymap]` section of
 the settings file (`rerun = "ctrl-r"`, an empty string unbinds). Conflicts and
 invalid keystrokes are flagged in the dialog.
+
+Text in the preview and in the output is selectable with the mouse (drag,
+double-click for a word, triple-click for a line, Shift+click to extend) and
+copied with Ctrl+C or the context menu. The preview's context menu also has
+*Run* and *Copy pytest node id* on lines with a test, and *Open in external
+editor* at the clicked line.
 
 Find (Ctrl+F) searches the active preview or the run tab's output: matches
 are highlighted, Enter / Shift+Enter (or F3 / Shift+F3, which also reopen a

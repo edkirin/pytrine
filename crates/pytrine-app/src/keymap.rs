@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::*;
 
-use crate::run_view::{CopyOutput, OUTPUT_CONTEXT, SelectAllOutput};
+use crate::text_selection::{CopySelection, SelectAllText, TEXT_CONTEXT};
 
 actions!(
     pytrine,
@@ -216,18 +216,18 @@ pub fn init(overrides: &BTreeMap<String, String>, cx: &mut App) {
             } else {
                 "ctrl-c"
             },
-            CopyOutput,
-            Some(OUTPUT_CONTEXT),
+            CopySelection,
+            Some(TEXT_CONTEXT),
         ),
-        KeyBinding::new("ctrl-insert", CopyOutput, Some(OUTPUT_CONTEXT)),
+        KeyBinding::new("ctrl-insert", CopySelection, Some(TEXT_CONTEXT)),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-a"
             } else {
                 "ctrl-a"
             },
-            SelectAllOutput,
-            Some(OUTPUT_CONTEXT),
+            SelectAllText,
+            Some(TEXT_CONTEXT),
         ),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
