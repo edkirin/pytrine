@@ -43,6 +43,17 @@ impl WindowState {
     }
 }
 
+/// A tab of a project, in tab order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TabRef {
+    /// A file preview.
+    File { path: PathBuf },
+    /// A run tab, saved separately under this name (see the runner's
+    /// tab store).
+    Run { name: String },
+}
+
 /// Per-project UI state, restored when the project is opened again.
 /// Paths are absolute.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -62,6 +73,10 @@ pub struct ProjectState {
     pub interpreter: Option<PathBuf>,
     /// pytest-xdist worker count (`auto`, `0`, `4`); `None` is the default.
     pub workers: Option<String>,
+    /// Open tabs in order (previews and runs); supersedes `open_files`.
+    pub tabs: Vec<TabRef>,
+    /// Index into `tabs` of the active tab.
+    pub active_tab: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -159,6 +174,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tabs_round_trip_through_toml() {
+        let mut session = Session::default();
+        session.project_states.insert(
+            "/p".into(),
+            ProjectState {
+                tabs: vec![
+                    TabRef::File {
+                        path: "/p/tests/test_a.py".into(),
+                    },
+                    TabRef::Run {
+                        name: "run-1".into(),
+                    },
+                ],
+                active_tab: Some(1),
+                ..Default::default()
+            },
+        );
+        let text = toml::to_string_pretty(&session).unwrap();
+        assert_eq!(toml::from_str::<Session>(&text).unwrap(), session);
+    }
+
+    #[test]
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s/session.toml");
@@ -183,6 +220,7 @@ mod tests {
                     explorer_width: Some(300.0),
                     interpreter: None,
                     workers: Some("4".into()),
+                    ..Default::default()
                 },
             )]
             .into(),

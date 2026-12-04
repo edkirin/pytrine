@@ -47,6 +47,7 @@ impl Workspace {
         let subscriptions = vec![
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)),
             cx.on_app_quit(|this, cx| {
+                this.save_run_tabs(cx);
                 this.record_all_project_states(cx);
                 this.save_session_now();
                 async {}
@@ -56,6 +57,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| {
                 this.record_window(window);
+                this.save_run_tabs(cx);
                 this.record_all_project_states(cx);
                 this.save_session_now();
             })
@@ -189,6 +191,7 @@ impl Workspace {
             return;
         }
         let (view, _) = self.projects.remove(ix);
+        view.read(cx).save_run_tabs(cx);
         self.record_project_state(&view, cx);
         view.update(cx, |p, cx| p.stop_all(cx));
         self.active = match self.active {
@@ -224,6 +227,14 @@ impl Workspace {
         let root = Self::project_root(view, cx);
         let state = view.read(cx).state(cx);
         self.session.project_states.insert(root, state);
+    }
+
+    /// Writes every project's run tabs to disk (output included); done only
+    /// on exit and close, not on every state change.
+    fn save_run_tabs(&self, cx: &App) {
+        for (view, _) in &self.projects {
+            view.read(cx).save_run_tabs(cx);
+        }
     }
 
     fn record_all_project_states(&mut self, cx: &App) {

@@ -412,7 +412,7 @@ impl Project {
     /// interpreter has pytest-xdist.
     pub fn parallel_args(&self) -> Vec<String> {
         if self.interpreter().is_some_and(|i| i.has_xdist()) {
-            self.workers.args().into()
+            self.workers.args()
         } else {
             Vec::new()
         }

@@ -344,8 +344,36 @@ impl CodeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus, cx);
         let pos = self.hit(ix, event.position);
+        self.press(pos, event, window, cx);
+    }
+
+    /// A press below the last line: the end of the file.
+    fn mouse_down_below(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Content::Lines(lines) = &self.content else {
+            return;
+        };
+        let Some(last) = lines.last() else {
+            return;
+        };
+        let pos = TextPos::new(lines.len() - 1, last.text.len());
+        self.press(pos, event, window, cx);
+    }
+
+    fn press(
+        &mut self,
+        pos: TextPos,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let ix = pos.line;
         let text = self.line_text(ix).unwrap_or_default().to_string();
         self.selection = Some(match event.click_count {
             2 => Selection::word(ix, &text, pos.col),
@@ -637,9 +665,14 @@ impl Render for CodeView {
                             .flex()
                             .flex_row()
                             .h(line_height)
+                            // The whole width, so a press past the end of the
+                            // text still starts a selection.
+                            .min_w_full()
                             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 down.update(cx, |this, cx| this.mouse_down(ix, event, window, cx))
                                     .ok();
+                                // The body would treat it as a press below the text.
+                                cx.stop_propagation();
                             })
                             .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                                 right_down
@@ -707,6 +740,12 @@ impl Render for CodeView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.mouse_down_below(event, window, cx)
+                }),
             )
             // Before the rows' handlers: a right click below the last line has none.
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {

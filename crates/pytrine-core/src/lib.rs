@@ -10,7 +10,7 @@ pub mod settings;
 pub mod text_search;
 
 pub use fs_tree::{ExplorerOptions, FsNode, FsNodeKind, HiddenNames, scan_project};
-pub use session::{ProjectState, Session, WindowMode, WindowState};
+pub use session::{ProjectState, Session, TabRef, WindowMode, WindowState};
 pub use settings::{
     Density, DurationFormat, EXTERNAL_EDITOR_PRESETS, NotifyWhen, SameTarget, Settings, ThemeKind,
     WatchMode,

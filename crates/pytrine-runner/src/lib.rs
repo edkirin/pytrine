@@ -6,6 +6,7 @@ pub mod links;
 pub mod model;
 pub mod process;
 pub mod protocol;
+pub mod snapshot;
 pub mod workers;
 
 pub use ansi::{AnsiColor, AnsiStyle, OutputBuffer, StyledLine};
@@ -17,4 +18,5 @@ pub use model::{
 };
 pub use process::{RunHandle, RunMessage, RunRequest, start, start_command};
 pub use protocol::{Event, Outcome, TestReport};
+pub use snapshot::{ModelSnapshot, RunTabSnapshot, TabStore, TreeUiState};
 pub use workers::Workers;

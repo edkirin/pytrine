@@ -15,7 +15,7 @@ pub enum Outcome {
     Xpassed,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectedItem {
     pub nodeid: String,
     /// Path relative to the rootdir.

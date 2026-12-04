@@ -18,9 +18,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pytrine_core::{NotifyWhen, WatchMode, text_search};
 use pytrine_runner::{
-    Comparison, History, NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel,
-    RunRecord, RunRequest, RunState, StyledLine, TestStatus, Workers, compare, find_links,
-    format_duration,
+    Comparison, History, ModelSnapshot, NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage,
+    RunModel, RunRecord, RunRequest, RunState, RunTabSnapshot, StyledLine, TestStatus, TreeUiState,
+    Workers, compare, find_links, format_duration,
 };
 
 use crate::assets::ExtraIcon;
@@ -209,6 +209,74 @@ impl RunView {
         ));
         this.rows_dirty = true;
         this
+    }
+
+    /// Everything needed to show this tab again after a restart.
+    pub fn snapshot(&self) -> RunTabSnapshot {
+        let nodeid = |ix: usize| self.model.node(ix).nodeid.clone();
+        let mut collapsed: Vec<String> = self.collapsed.iter().map(|&ix| nodeid(ix)).collect();
+        collapsed.sort();
+        RunTabSnapshot {
+            id: self.run_id,
+            label: self.target.label.clone(),
+            args: self.target.args.clone(),
+            run_args: self.run_args.clone(),
+            // A run still going is cut short by the exit.
+            interrupted: self.interrupted || self.is_running(),
+            from_history: self.from_history,
+            model: ModelSnapshot::of(&self.model),
+            output: self.output.to_ansi(),
+            comparison: self.comparison.clone(),
+            ui: TreeUiState {
+                collapsed,
+                selected: (self.selected != RunModel::ROOT).then(|| nodeid(self.selected)),
+                show_passed: self.show_passed,
+                filter: self.tree_query.clone(),
+                watch: self.watch,
+            },
+        }
+    }
+
+    /// A tab saved by [`Self::snapshot`]; not running, ready to rerun.
+    pub fn from_snapshot(
+        project: Entity<Project>,
+        snapshot: RunTabSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let target = RunTarget {
+            label: snapshot.label,
+            args: snapshot.args,
+        };
+        let max_lines = project.read(cx).settings().runner.max_output_lines;
+        let mut this = Self::build(project, target, cx);
+        this.model = snapshot.model.to_model();
+        this.run_id = snapshot.id;
+        this.run_args = snapshot.run_args;
+        this.interrupted = snapshot.interrupted;
+        this.from_history = snapshot.from_history;
+        this.comparison = snapshot.comparison;
+        let mut output = OutputBuffer::new(max_lines.max(1000) as usize);
+        output.push_str(&snapshot.output);
+        this.output = output;
+        let ui = snapshot.ui;
+        this.collapsed = ui
+            .collapsed
+            .iter()
+            .filter_map(|id| this.model.find(id))
+            .collect();
+        if let Some(ix) = ui.selected.as_deref().and_then(|id| this.model.find(id)) {
+            this.selected = ix;
+        }
+        this.show_passed = ui.show_passed;
+        this.tree_query = ui.filter;
+        this.watch = ui.watch;
+        this.rows_dirty = true;
+        this
+    }
+
+    /// The id of the run shown (its start time in ms).
+    pub fn run_id(&self) -> u64 {
+        self.run_id
     }
 
     pub fn toggle_watch(&mut self, cx: &mut Context<Self>) {
@@ -1862,6 +1930,10 @@ impl Render for RunView {
         if self.tree_filter.is_none() {
             let bar = cx.new(|cx| SearchBar::new("Filter tests by name", false, window, cx));
             let subscription = cx.subscribe_in(&bar, window, Self::on_tree_filter_event);
+            if !self.tree_query.is_empty() {
+                let query = self.tree_query.clone();
+                bar.update(cx, |b, cx| b.set_query(&query, window, cx));
+            }
             self.tree_filter = Some((bar, subscription));
         }
         self.refresh_rows();

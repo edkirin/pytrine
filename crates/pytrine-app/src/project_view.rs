@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use pytrine_core::{ProjectState, SameTarget};
-use pytrine_runner::Workers;
+use pytrine_core::{ProjectState, SameTarget, TabRef};
+use pytrine_runner::{TabStore, Workers};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -119,41 +119,112 @@ impl ProjectView {
             workers,
             _subscriptions: subscriptions,
         };
-        for path in state.open_files.iter().filter(|p| p.is_file()) {
-            this.open_file(path.clone(), None, cx);
+        if state.tabs.is_empty() {
+            // Saved before run tabs were kept.
+            for path in state.open_files.iter().filter(|p| p.is_file()) {
+                this.open_file(path.clone(), None, cx);
+            }
+            this.active_tab = state
+                .active_file
+                .and_then(|active| this.code_tab(&active, cx))
+                .or(this.active_tab);
+        } else {
+            this.restore_tabs(&state.tabs, state.active_tab, cx);
         }
-        this.active_tab = state
-            .active_file
-            .and_then(|active| this.code_tab(&active, cx))
-            .or(this.active_tab);
         this
+    }
+
+    /// Reopens saved tabs in order; previews of deleted files and run tabs
+    /// that cannot be read are skipped.
+    fn restore_tabs(&mut self, tabs: &[TabRef], active: Option<usize>, cx: &mut Context<Self>) {
+        let store = TabStore::for_project(self.project.read(cx).root());
+        let mut active_ix = None;
+        for (i, tab) in tabs.iter().enumerate() {
+            match tab {
+                TabRef::File { path } if path.is_file() => self.open_file(path.clone(), None, cx),
+                TabRef::File { .. } => continue,
+                TabRef::Run { name } => {
+                    let snapshot = match store.as_ref().map(|s| s.load(name)) {
+                        Some(Ok(snapshot)) => snapshot,
+                        Some(Err(err)) => {
+                            log::warn!("cannot restore run tab: {err:#}");
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    let project = self.project.clone();
+                    let view = cx.new(|cx| RunView::from_snapshot(project, snapshot, cx));
+                    self.add_run_tab(view, cx);
+                }
+            }
+            if active == Some(i) {
+                active_ix = Some(self.tabs.len() - 1);
+            }
+        }
+        if let Some(ix) = active_ix.or(self.active_tab) {
+            self.active_tab = Some(ix);
+            if let Some(Tab::Run(view, _)) = self.tabs.get(ix) {
+                self.last_run = Some(view.downgrade());
+            }
+        }
+    }
+
+    /// Name of the file a run tab is saved to, unique among open tabs.
+    fn run_tab_name(view: &Entity<RunView>, cx: &App) -> String {
+        format!("{}-{}", view.read(cx).run_id(), view.entity_id())
+    }
+
+    /// Writes the run tabs to the tab store (on exit or when the project
+    /// closes) and deletes saved tabs no longer open.
+    pub fn save_run_tabs(&self, cx: &App) {
+        let Some(store) = TabStore::for_project(self.project.read(cx).root()) else {
+            return;
+        };
+        let mut names = Vec::new();
+        for tab in &self.tabs {
+            if let Tab::Run(view, _) = tab {
+                let name = Self::run_tab_name(view, cx);
+                match store.save(&name, &view.read(cx).snapshot()) {
+                    Ok(()) => names.push(name),
+                    Err(err) => log::warn!("cannot save run tab: {err:#}"),
+                }
+            }
+        }
+        store.retain(&names);
     }
 
     /// State to restore when the project is opened next time.
     pub fn state(&self, cx: &App) -> ProjectState {
         let (expanded, selected) = self.explorer.read(cx).state();
-        let open_files = self
-            .tabs
-            .iter()
-            .filter_map(|t| match t {
-                Tab::Code(v) => Some(v.read(cx).path().clone()),
-                Tab::Run(..) | Tab::History(..) => None,
-            })
-            .collect();
-        let active_file = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
-            Some(Tab::Code(v)) => Some(v.read(cx).path().clone()),
-            _ => None,
-        };
+        // The history tab is not kept; indices are into the kept tabs.
+        let mut tabs = Vec::new();
+        let mut active_tab = None;
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let tab_ref = match tab {
+                Tab::Code(v) => TabRef::File {
+                    path: v.read(cx).path().clone(),
+                },
+                Tab::Run(v, _) => TabRef::Run {
+                    name: Self::run_tab_name(v, cx),
+                },
+                Tab::History(..) => continue,
+            };
+            if self.active_tab == Some(ix) {
+                active_tab = Some(tabs.len());
+            }
+            tabs.push(tab_ref);
+        }
         let project = self.project.read(cx);
         let workers = project.workers();
         ProjectState {
             workers: (workers != Workers::default()).then(|| workers.arg()),
             expanded,
             selected,
-            open_files,
-            active_file,
+            tabs,
+            active_tab,
             explorer_width: Some(self.explorer_width),
             interpreter: project.chosen_interpreter().cloned(),
+            ..Default::default()
         }
     }
 

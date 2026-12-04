@@ -37,8 +37,8 @@ not started.
 
 **pytest-xdist:** when the selected interpreter has pytest-xdist installed, the
 run toolbar shows a *Workers* picker (auto, off, or a count up to the number of
-CPUs). The default is `auto`; the choice is passed as `-n` on the next run and
-remembered per project. Results from all workers stream in live.
+CPUs). The default is `auto`; the choice is passed as `-n` on the next run (not
+at all when off) and remembered per project. Results from all workers stream in live.
 
 The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 
@@ -98,8 +98,14 @@ places windows, so only size and state are restored there.
 
 Each project's UI state is saved there too and restored when the project is
 opened again (also after it was closed): expanded folders and the selected
-item in the explorer, open preview tabs and the active one, the explorer width,
-an interpreter picked by hand in the status bar, and the xdist worker count. Run tabs are not restored.
+item in the explorer, the open tabs in order and the active one, the explorer
+width, an interpreter picked by hand in the status bar, and the xdist worker
+count. Run tabs come back with their result tree (every test report, captured
+output included), the process output, and the tree's collapsed nodes,
+selection, name filter, *show passed* and watch mode. They are written to
+`~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
+project is closed; a run still going at that moment is restored as
+interrupted. The history tab is not restored.
 The welcome screen lists recently opened projects. With *Restore the previous
 session* turned off in the settings, the session is not restored.
 
