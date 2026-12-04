@@ -30,6 +30,10 @@ actions!(
         ShowHistory,
         OpenInExternalEditor,
         ReloadProject,
+        Find,
+        FindNext,
+        FindPrevious,
+        GoToLine,
     ]
 );
 
@@ -128,6 +132,16 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-alt-e",
         OpenInExternalEditor
     ),
+    spec!("find", "Find", "ctrl-f", "cmd-f", Find),
+    spec!("find_next", "Find next", "f3", "f3", FindNext),
+    spec!(
+        "find_previous",
+        "Find previous",
+        "shift-f3",
+        "shift-f3",
+        FindPrevious
+    ),
+    spec!("go_to_line", "Go to line", "ctrl-g", "ctrl-g", GoToLine),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",

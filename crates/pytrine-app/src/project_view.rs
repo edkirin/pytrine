@@ -310,6 +310,31 @@ impl ProjectView {
         }
     }
 
+    /// Find in the active tab: the preview's file or the run's output.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.open_find(window, cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.open_find(window, cx)),
+            _ => {}
+        }
+    }
+
+    /// Next (or previous) find match in the active preview or output.
+    pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => view.update(cx, |v, cx| v.find_step(forward, window, cx)),
+            Some(Tab::Run(view, _)) => view.update(cx, |v, cx| v.find_step(forward, window, cx)),
+            _ => {}
+        }
+    }
+
+    /// Go to line in the active preview.
+    pub fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Tab::Code(view)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            view.update(cx, |v, cx| v.open_go_to_line(window, cx));
+        }
+    }
+
     /// The active run tab, else the run tab used last (if still open).
     fn current_run(&self) -> Option<Entity<RunView>> {
         if let Some(Tab::Run(view, _)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {

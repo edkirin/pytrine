@@ -55,6 +55,9 @@ The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
 | Ctrl+F2                  | Cmd+F2         | Stop run                    |
 | Ctrl+H                   | Cmd+Y          | Run history                 |
 | Ctrl+Alt+E               | Cmd+Option+E   | Open in external editor     |
+| Ctrl+F                   | Cmd+F          | Find in preview / output    |
+| F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
+| Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
 | Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
@@ -66,6 +69,14 @@ default shortcut; all actions are in the command palette. Shortcuts can be
 changed on the *Keymap* page of the settings or in the `[keymap]` section of
 the settings file (`rerun = "ctrl-r"`, an empty string unbinds). Conflicts and
 invalid keystrokes are flagged in the dialog.
+
+Find (Ctrl+F) searches the active preview or the run tab's output: matches
+are highlighted, Enter / Shift+Enter (or F3 / Shift+F3, which also reopen a
+closed bar with the last query) move between them, Escape closes the bar.
+A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
+`line` or `line:column`. The filter above the result tree shows tests whose
+name matches (with their parents and everything below a matching group), and
+the arrow buttons in the run toolbar jump to the previous / next failed test.
 
 Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
 links: a click opens the file at that line, and their context menu has *Copy
@@ -182,8 +193,12 @@ all child processes.
 
 UI code never hardcodes colors. `pytrine-app/src/theme.rs` defines semantic
 roles (`surface`, `text_muted`, `selection`, `status_failed`, `syntax.keyword`,
-...) with a light and a dark palette, and pushes the palette into
-gpui-component's theme so library widgets match. A new theme is a new palette.
+...) and pushes them into gpui-component's theme so library widgets match.
+Pytrine's own light and dark palettes are defined there in full; the other
+themes (One Dark/Light, GitHub Dark/Light, Dracula, Monokai, Solarized,
+Nord, Gruvbox, Tokyo Night, Catppuccin) are compact specs in
+`theme/palettes.rs` from which every role is derived. A new theme is a new
+spec plus a `ThemeKind` variant; it is chosen in *Settings → Appearance*.
 
 ## Development
 

@@ -307,6 +307,30 @@ impl Workspace {
         }
     }
 
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find(window, cx));
+        }
+    }
+
+    fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find_step(true, window, cx));
+        }
+    }
+
+    fn find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.find_step(false, window, cx));
+        }
+    }
+
+    fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.go_to_line(window, cx));
+        }
+    }
+
     fn stop_run(&mut self, _: &StopRun, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.active_project() {
             project.update(cx, |p, cx| p.stop(cx));
@@ -709,6 +733,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_history))
             .on_action(cx.listener(Self::open_external))
             .on_action(cx.listener(Self::reload_project))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::open_settings))

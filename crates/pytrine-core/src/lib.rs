@@ -7,6 +7,7 @@ pub mod fs_tree;
 pub mod fuzzy;
 pub mod session;
 pub mod settings;
+pub mod text_search;
 
 pub use fs_tree::{ExplorerOptions, FsNode, FsNodeKind, HiddenNames, scan_project};
 pub use session::{ProjectState, Session, WindowMode, WindowState};

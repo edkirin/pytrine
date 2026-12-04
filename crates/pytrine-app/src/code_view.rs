@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,16 +17,26 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pytrine_core::text_search;
 use pytrine_discovery::StaticTest;
 use pytrine_runner::TestStatus;
 
 use crate::project::Project;
+use crate::search_bar::{self, SearchBar, SearchBarEvent};
 use crate::syntax::{self, HighlightedLine, Token};
 use crate::theme::{ActiveTheme as _, SyntaxColors};
 use crate::ui::status_icon_parts;
 
 /// Files larger than this are not previewed.
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+/// Find stops counting after this many matches.
+const MAX_MATCHES: usize = 10_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarKind {
+    Find,
+    GoToLine,
+}
 
 enum Content {
     Loading,
@@ -45,6 +56,13 @@ pub struct CodeView {
     pending_scroll: bool,
     /// First line painted last frame.
     first_visible: Rc<Cell<usize>>,
+    /// The open find or go-to-line bar.
+    bar: Option<(BarKind, Entity<SearchBar>, Subscription)>,
+    /// Last find query, kept when the bar closes.
+    find_query: String,
+    /// Find matches as (line, byte range), in document order.
+    matches: Rc<Vec<(usize, Range<usize>)>>,
+    current_match: Option<usize>,
     _observe: Subscription,
 }
 
@@ -60,6 +78,10 @@ impl CodeView {
             highlighted_line: None,
             pending_scroll: false,
             first_visible: Rc::new(Cell::new(0)),
+            bar: None,
+            find_query: String::new(),
+            matches: Rc::new(Vec::new()),
+            current_match: None,
             _observe: observe,
         };
         this.reload(cx);
@@ -110,12 +132,186 @@ impl CodeView {
                     this.pending_scroll = false;
                     this.scroll.scroll_to_item(line, ScrollStrategy::Center);
                 }
+                if matches!(this.bar, Some((BarKind::Find, ..))) {
+                    this.update_matches(false, cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
     }
+}
+
+impl CodeView {
+    /// Opens the find bar (or focuses it when open).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((BarKind::Find, bar, _)) = &self.bar {
+            bar.update(cx, |b, cx| b.focus(window, cx));
+            return;
+        }
+        let bar = cx.new(|cx| SearchBar::new("Find in file", true, window, cx));
+        let subscription = cx.subscribe_in(&bar, window, Self::on_find_event);
+        if !self.find_query.is_empty() {
+            bar.update(cx, |b, cx| b.set_query(&self.find_query, window, cx));
+        }
+        bar.update(cx, |b, cx| b.focus(window, cx));
+        self.bar = Some((BarKind::Find, bar, subscription));
+        self.update_matches(true, cx);
+        cx.notify();
+    }
+
+    /// Moves to the next (or previous) match; with the find bar closed,
+    /// opens it with the last query.
+    pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.bar, Some((BarKind::Find, ..))) {
+            self.open_find(window, cx);
+            // Opening selected the first match from the current line on.
+            if forward || self.matches.is_empty() {
+                return;
+            }
+        }
+        self.current_match = search_bar::step(self.current_match, self.matches.len(), forward);
+        self.reveal_current_match(cx);
+    }
+
+    /// Opens the go-to-line bar.
+    pub fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((BarKind::GoToLine, bar, _)) = &self.bar {
+            bar.update(cx, |b, cx| b.focus(window, cx));
+            return;
+        }
+        self.clear_matches();
+        let lines = match &self.content {
+            Content::Lines(lines) => lines.len(),
+            _ => 0,
+        };
+        let placeholder = format!("Go to line (1–{lines}), optionally line:column");
+        let bar = cx.new(|cx| SearchBar::new(&placeholder, false, window, cx));
+        let subscription = cx.subscribe_in(&bar, window, Self::on_go_to_line_event);
+        bar.update(cx, |b, cx| b.focus(window, cx));
+        self.bar = Some((BarKind::GoToLine, bar, subscription));
+        cx.notify();
+    }
+
+    fn close_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar = None;
+        self.clear_matches();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn clear_matches(&mut self) {
+        self.matches = Rc::new(Vec::new());
+        self.current_match = None;
+    }
+
+    fn on_find_event(
+        &mut self,
+        _: &Entity<SearchBar>,
+        event: &SearchBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchBarEvent::Changed(query) => {
+                self.find_query = query.clone();
+                self.update_matches(true, cx);
+            }
+            SearchBarEvent::Navigate { forward } => {
+                self.current_match =
+                    search_bar::step(self.current_match, self.matches.len(), *forward);
+                self.reveal_current_match(cx);
+            }
+            SearchBarEvent::Close => self.close_bar(window, cx),
+        }
+    }
+
+    fn on_go_to_line_event(
+        &mut self,
+        bar: &Entity<SearchBar>,
+        event: &SearchBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchBarEvent::Navigate { .. } => {
+                let query = bar.read(cx).query(cx);
+                let lines = match &self.content {
+                    Content::Lines(lines) => lines.len(),
+                    _ => 0,
+                };
+                if let Some(line) = parse_line(&query, lines) {
+                    self.close_bar(window, cx);
+                    self.reveal_line(line, cx);
+                }
+            }
+            SearchBarEvent::Close => self.close_bar(window, cx),
+            SearchBarEvent::Changed(_) => {}
+        }
+    }
+
+    /// Finds `find_query` in the content; with `jump`, selects the first
+    /// match at or after the current line and scrolls to it.
+    fn update_matches(&mut self, jump: bool, cx: &mut Context<Self>) {
+        let mut matches = Vec::new();
+        if let Content::Lines(lines) = &self.content
+            && !self.find_query.is_empty()
+        {
+            'lines: for (ix, line) in lines.iter().enumerate() {
+                for range in text_search::find_all(&line.text, &self.find_query) {
+                    if matches.len() >= MAX_MATCHES {
+                        break 'lines;
+                    }
+                    matches.push((ix, range));
+                }
+            }
+        }
+        let from_line = self.current_line();
+        self.matches = Rc::new(matches);
+        if jump || self.current_match.is_some_and(|i| i >= self.matches.len()) {
+            self.current_match = if self.matches.is_empty() {
+                None
+            } else {
+                Some(
+                    self.matches
+                        .iter()
+                        .position(|(line, _)| *line >= from_line)
+                        .unwrap_or(0),
+                )
+            };
+        }
+        if jump {
+            self.reveal_current_match(cx);
+        } else {
+            self.report_matches(cx);
+        }
+    }
+
+    fn reveal_current_match(&mut self, cx: &mut Context<Self>) {
+        if let Some(&(line, _)) = self.current_match.and_then(|i| self.matches.get(i)) {
+            self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        }
+        self.report_matches(cx);
+        cx.notify();
+    }
+
+    fn report_matches(&self, cx: &mut Context<Self>) {
+        if let Some((BarKind::Find, bar, _)) = &self.bar {
+            let (current, total) = (self.current_match, self.matches.len());
+            bar.update(cx, |b, cx| b.set_matches(current, total, cx));
+        }
+    }
+}
+
+/// Parses `line` or `line:column` (one-based) into a zero-based line,
+/// clamped to the file.
+fn parse_line(query: &str, lines: usize) -> Option<usize> {
+    let line: usize = query.trim().split(':').next()?.trim().parse().ok()?;
+    if lines == 0 {
+        return None;
+    }
+    Some(line.clamp(1, lines) - 1)
 }
 
 fn load(path: &Path, tab_width: u32) -> Content {
@@ -247,6 +443,9 @@ impl Render for CodeView {
         let number_width = font_size * 0.62 * digits as f32 + px(16.);
         let syntax = theme.syntax;
         let highlighted = self.highlighted_line;
+        let matches = self.matches.clone();
+        let current_match = self.current_match;
+        let (match_bg, current_match_bg) = search_bar::match_colors(&colors);
         let path = self.path.clone();
         let project_entity = self.project.clone();
 
@@ -269,6 +468,18 @@ impl Render for CodeView {
                                 (r.clone(), style)
                             })
                             .collect();
+                        let first = matches.partition_point(|(line, _)| *line < ix);
+                        let line_matches: Vec<(Range<usize>, Hsla)> = matches[first..]
+                            .iter()
+                            .enumerate()
+                            .take_while(|(_, (line, _))| *line == ix)
+                            .map(|(i, (_, r))| {
+                                let current = current_match == Some(first + i);
+                                (r.clone(), if current { current_match_bg } else { match_bg })
+                            })
+                            .collect();
+                        let highlights =
+                            search_bar::overlay_matches(&line.text, highlights, &line_matches);
                         let text: SharedString = line.text.clone().into();
                         let failure = failures.get(&ix).cloned();
                         let gutter = render_gutter_mark(
@@ -329,7 +540,16 @@ impl Render for CodeView {
         .track_scroll(&self.scroll)
         .size_full();
 
-        base.relative().child(list).vertical_scrollbar(&self.scroll)
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .vertical_scrollbar(&self.scroll);
+        base.flex()
+            .flex_col()
+            .when_some(self.bar.as_ref(), |d, (_, bar, _)| d.child(bar.clone()))
+            .child(body)
     }
 }
 
@@ -428,4 +648,19 @@ fn render_gutter_mark(
             }),
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_line;
+
+    #[test]
+    fn parses_line_and_column() {
+        assert_eq!(parse_line("12", 100), Some(11));
+        assert_eq!(parse_line(" 7:3 ", 100), Some(6));
+        assert_eq!(parse_line("500", 100), Some(99));
+        assert_eq!(parse_line("0", 100), Some(0));
+        assert_eq!(parse_line("abc", 100), None);
+        assert_eq!(parse_line("1", 0), None);
+    }
 }

@@ -9,6 +9,7 @@ mod palette;
 mod project;
 mod project_view;
 mod run_view;
+mod search_bar;
 mod settings_dialog;
 mod settings_store;
 mod syntax;

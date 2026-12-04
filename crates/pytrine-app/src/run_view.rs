@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::{NotifyWhen, WatchMode};
+use pytrine_core::{NotifyWhen, WatchMode, text_search};
 use pytrine_runner::{
     Comparison, History, NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage, RunModel,
     RunRecord, RunRequest, RunState, StyledLine, TestStatus, Workers, compare, find_links,
@@ -24,12 +25,15 @@ use pytrine_runner::{
 
 use crate::assets::ExtraIcon;
 use crate::project::{Project, ProjectEvent, RunTarget, UvSync};
+use crate::search_bar::{self, SearchBar, SearchBarEvent};
 use crate::settings_store::AppSettings;
 use crate::text_selection::{Selection, TextPos};
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::ui::{ansi_highlight, duration_text, status_icon, status_label};
 
 const MAX_BATCH: usize = 512;
+/// Find in the output stops counting after this many matches.
+const MAX_MATCHES: usize = 10_000;
 
 actions!(run_output, [CopyOutput, SelectAllOutput]);
 
@@ -106,6 +110,18 @@ pub struct RunView {
     /// The last press in the output was not a left click, so link text must
     /// not treat its release as a click (InteractiveText ignores the button).
     suppress_link_click: bool,
+    /// Name filter above the result tree (created on first render).
+    tree_filter: Option<(Entity<SearchBar>, Subscription)>,
+    tree_query: String,
+    /// Find bar above the output, while open.
+    find_bar: Option<(Entity<SearchBar>, Subscription)>,
+    find_query: String,
+    /// Find matches in the shown output as (line, byte range).
+    out_matches: Rc<Vec<(usize, Range<usize>)>>,
+    out_current: Option<usize>,
+    /// What `out_matches` was computed for: selected node, revision, line
+    /// count, dropped lines and query.
+    out_matches_key: Option<(usize, u64, usize, usize, String)>,
 }
 
 impl EventEmitter<RunViewEvent> for RunView {}
@@ -166,6 +182,13 @@ impl RunView {
             _kill_timer: None,
             context_link: None,
             suppress_link_click: false,
+            tree_filter: None,
+            tree_query: String::new(),
+            find_bar: None,
+            find_query: String::new(),
+            out_matches: Rc::new(Vec::new()),
+            out_current: None,
+            out_matches_key: None,
         }
     }
 
@@ -685,6 +708,174 @@ impl RunView {
         self.output_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
+    /// Selects the next (or previous) failed test, expanding its parents
+    /// and scrolling the tree to it.
+    fn select_failure(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(ix) = self.model.next_failure(self.selected, forward) else {
+            return;
+        };
+        let mut parent = self.model.node(ix).parent;
+        while let Some(p) = parent {
+            self.collapsed.remove(&p);
+            parent = self.model.node(p).parent;
+        }
+        self.rows_dirty = true;
+        self.select(ix);
+        self.refresh_rows();
+        if let Some(row) = self.rows.iter().position(|(node, _)| *node == ix) {
+            self.tree_scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    fn on_tree_filter_event(
+        &mut self,
+        _: &Entity<SearchBar>,
+        event: &SearchBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchBarEvent::Changed(query) => {
+                self.tree_query = query.trim().to_string();
+                self.rows_dirty = true;
+                cx.notify();
+            }
+            SearchBarEvent::Close => {
+                if let Some((bar, _)) = &self.tree_filter {
+                    bar.update(cx, |b, cx| b.set_query("", window, cx));
+                }
+                self.tree_query.clear();
+                self.rows_dirty = true;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            SearchBarEvent::Navigate { .. } => {}
+        }
+    }
+
+    /// Opens the find bar above the output (or focuses it when open).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((bar, _)) = &self.find_bar {
+            bar.update(cx, |b, cx| b.focus(window, cx));
+            return;
+        }
+        let bar = cx.new(|cx| SearchBar::new("Find in output", true, window, cx));
+        let subscription = cx.subscribe_in(&bar, window, Self::on_find_event);
+        if !self.find_query.is_empty() {
+            let query = self.find_query.clone();
+            bar.update(cx, |b, cx| b.set_query(&query, window, cx));
+        }
+        bar.update(cx, |b, cx| b.focus(window, cx));
+        self.find_bar = Some((bar, subscription));
+        self.out_matches_key = None;
+        self.refresh_output_matches(true, cx);
+        cx.notify();
+    }
+
+    /// Moves to the next (or previous) output match; with the find bar
+    /// closed, opens it with the last query.
+    pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.is_none() {
+            self.open_find(window, cx);
+            // Opening selected the first match.
+            if forward || self.out_matches.is_empty() {
+                return;
+            }
+        }
+        self.out_current = search_bar::step(self.out_current, self.out_matches.len(), forward);
+        self.reveal_output_match(cx);
+    }
+
+    fn on_find_event(
+        &mut self,
+        _: &Entity<SearchBar>,
+        event: &SearchBarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchBarEvent::Changed(query) => {
+                self.find_query = query.clone();
+                self.refresh_output_matches(true, cx);
+            }
+            SearchBarEvent::Navigate { forward } => {
+                self.out_current =
+                    search_bar::step(self.out_current, self.out_matches.len(), *forward);
+                self.reveal_output_match(cx);
+            }
+            SearchBarEvent::Close => {
+                self.find_bar = None;
+                self.out_matches = Rc::new(Vec::new());
+                self.out_current = None;
+                self.out_matches_key = None;
+                window.focus(&self.output_focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Recomputes the find matches when the shown output or the query
+    /// changed; with `jump`, selects the first match and scrolls to it.
+    fn refresh_output_matches(&mut self, jump: bool, cx: &mut Context<Self>) {
+        if self.find_bar.is_none() {
+            return;
+        }
+        let revision = self.detail.as_ref().map_or(0, |d| d.revision);
+        let buffer = self.shown_output();
+        let key = (
+            self.selected,
+            revision,
+            buffer.lines().len(),
+            buffer.dropped_lines(),
+            self.find_query.clone(),
+        );
+        if !jump && self.out_matches_key.as_ref() == Some(&key) {
+            return;
+        }
+        let mut matches = Vec::new();
+        if !self.find_query.is_empty() {
+            'lines: for (ix, line) in buffer.lines().iter().enumerate() {
+                for range in text_search::find_all(&line.text, &self.find_query) {
+                    if matches.len() >= MAX_MATCHES {
+                        break 'lines;
+                    }
+                    matches.push((ix, range));
+                }
+            }
+        }
+        self.out_matches = Rc::new(matches);
+        self.out_matches_key = Some(key);
+        if jump
+            || self
+                .out_current
+                .is_some_and(|i| i >= self.out_matches.len())
+        {
+            self.out_current = (!self.out_matches.is_empty()).then_some(0);
+        }
+        if jump {
+            self.reveal_output_match(cx);
+        } else {
+            self.report_output_matches(cx);
+        }
+    }
+
+    fn reveal_output_match(&mut self, cx: &mut Context<Self>) {
+        if let Some(&(line, _)) = self.out_current.and_then(|i| self.out_matches.get(i)) {
+            self.output_scroll
+                .scroll_to_item(line, ScrollStrategy::Center);
+        }
+        self.report_output_matches(cx);
+        cx.notify();
+    }
+
+    fn report_output_matches(&self, cx: &mut Context<Self>) {
+        if let Some((bar, _)) = &self.find_bar {
+            let (current, total) = (self.out_current, self.out_matches.len());
+            bar.update(cx, |b, cx| b.set_matches(current, total, cx));
+        }
+    }
+
     fn toggle(&mut self, ix: usize) {
         if !self.collapsed.remove(&ix) {
             self.collapsed.insert(ix);
@@ -709,14 +900,21 @@ impl RunView {
             return;
         }
         let show_passed = self.show_passed;
+        // A name filter shows every match expanded.
+        let keep = (!self.tree_query.is_empty()).then(|| {
+            let query = &self.tree_query;
+            self.model
+                .filter_matches(|node| text_search::contains(&node.name, query))
+        });
         self.rows = self.model.visible_rows(
-            |ix| self.collapsed.contains(&ix),
-            |node| {
-                show_passed
-                    || !matches!(
-                        node.display_status(),
-                        TestStatus::Passed | TestStatus::XFailed
-                    )
+            |ix| keep.is_none() && self.collapsed.contains(&ix),
+            |ix, node| {
+                keep.as_ref().is_none_or(|k| k[ix])
+                    && (show_passed
+                        || !matches!(
+                            node.display_status(),
+                            TestStatus::Passed | TestStatus::XFailed
+                        ))
             },
         );
         self.rows_dirty = false;
@@ -958,6 +1156,22 @@ impl RunView {
         let links = find_links(&line.text);
         let selected = self.selection.and_then(|s| s.range_in_line(ix, &line.text));
         let highlights = line_highlights(&line, &links, selected, &theme);
+        let highlights = if self.out_matches.is_empty() {
+            highlights
+        } else {
+            let (match_bg, current_bg) = search_bar::match_colors(&theme.colors);
+            let first = self.out_matches.partition_point(|(l, _)| *l < ix);
+            let line_matches: Vec<(Range<usize>, Hsla)> = self.out_matches[first..]
+                .iter()
+                .enumerate()
+                .take_while(|(_, (l, _))| *l == ix)
+                .map(|(i, (_, r))| {
+                    let current = self.out_current == Some(first + i);
+                    (r.clone(), if current { current_bg } else { match_bg })
+                })
+                .collect();
+            search_bar::overlay_matches(&line.text, highlights, &line_matches)
+        };
         let styled = StyledText::new(SharedString::from(line.text)).with_highlights(highlights);
         self.line_layouts.insert(ix, styled.layout().clone());
         let _ = window;
@@ -1154,6 +1368,7 @@ impl RunView {
         let colors = cx.app_theme().colors;
         let running = self.is_running();
         let has_failed = !running && !self.model.failed_nodeids().is_empty();
+        let has_failures = self.model.counts().failures() > 0;
         let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(colors.border);
         div()
             .flex()
@@ -1273,6 +1488,25 @@ impl RunView {
                         this.rows_dirty = true;
                         cx.notify();
                     })),
+            )
+            .child(sep())
+            .child(
+                Button::new("prev-failure")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowUp)
+                    .tooltip("Previous failed test")
+                    .disabled(!has_failures)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_failure(false, cx))),
+            )
+            .child(
+                Button::new("next-failure")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .tooltip("Next failed test")
+                    .disabled(!has_failures)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_failure(true, cx))),
             )
             .child(sep())
             .child(
@@ -1625,19 +1859,25 @@ impl Focusable for RunView {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
         let theme = cx.app_theme().clone();
         let metrics = cx.app_theme().metrics.clone();
         let mono = metrics.mono_font.clone();
+        if self.tree_filter.is_none() {
+            let bar = cx.new(|cx| SearchBar::new("Filter tests by name", false, window, cx));
+            let subscription = cx.subscribe_in(&bar, window, Self::on_tree_filter_event);
+            self.tree_filter = Some((bar, subscription));
+        }
         self.refresh_rows();
         self.ensure_detail();
+        self.refresh_output_matches(false, cx);
 
         let row_count = self.rows.len();
-        let tree = div()
-            .size_full()
+        let tree_list = div()
+            .flex_1()
+            .min_h_0()
             .relative()
-            .bg(colors.surface)
             .child(
                 uniform_list(
                     "results",
@@ -1650,6 +1890,15 @@ impl Render for RunView {
                 .size_full(),
             )
             .vertical_scrollbar(&self.tree_scroll);
+        let tree = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.surface)
+            .when_some(self.tree_filter.as_ref(), |d, (bar, _)| {
+                d.child(bar.clone())
+            })
+            .child(tree_list);
 
         let line_count = self.shown_output().lines().len();
         self.line_layouts.clear();
@@ -1746,6 +1995,7 @@ impl Render for RunView {
             .flex()
             .flex_col()
             .child(self.render_summary(cx))
+            .when_some(self.find_bar.as_ref(), |d, (bar, _)| d.child(bar.clone()))
             .child(div().flex_1().min_h_0().child(output));
 
         div()
