@@ -235,3 +235,42 @@ cargo clippy --workspace --all-targets
 # end-to-end runner tests need a Python with pytest:
 PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 ```
+
+## CI and releases
+
+GitHub Actions (`.github/`). Feature branches are merged into `develop`
+(the default branch); merging `develop` into `main` makes a release.
+
+- **Pull request into `develop` or `main`** (`pr.yml`): clippy
+  (`-D warnings`) and all tests on the PR branch, including the end-to-end
+  tests against real pytest and pytest-xdist. Merging into `develop` does
+  nothing more.
+- **`develop` → `main` PR merged** (`release.yml`):
+  1. the same tests on `main`;
+  2. bumps the workspace version in `Cargo.toml` / `Cargo.lock` (patch; label
+     the PR `release:minor` or `release:major` for a bigger bump), commits
+     `Release vX.Y.Z` and tags `vX.Y.Z`;
+  3. builds the Linux x86_64 release binary;
+  4. pushes `main` and the tag and publishes the GitHub release
+     (`pytrine-vX.Y.Z-linux-x86_64.tar.gz` with a SHA-256 checksum);
+  5. merges `main` back into `develop`.
+
+  Nothing is pushed unless the tests and the build succeed. PRs into `main`
+  from other branches don't release.
+
+`main` and `develop` are protected by the rulesets in `.github/rulesets/`
+(no direct pushes, no force pushes, no deletion; changes only through pull
+requests). Only deploy keys bypass them, so the release workflow pushes with
+a deploy key:
+
+1. `ssh-keygen -t ed25519 -N "" -C "pytrine-release" -f release_key`
+2. Settings → Deploy keys → *Add deploy key*: paste `release_key.pub`, tick
+   *Allow write access*.
+3. Settings → Secrets and variables → Actions → *New repository secret*:
+   `RELEASE_DEPLOY_KEY` = contents of `release_key`. Delete both key files.
+4. Settings → Actions → General → Workflow permissions: *Read and write*
+   (the GitHub release is created with `GITHUB_TOKEN`).
+5. Settings → Rules → Rulesets → *New ruleset* → *Import a ruleset*:
+   import `protect-main.json` and `protect-develop.json`.
+6. Settings → General → Default branch: `develop`, so new pull requests
+   target it.

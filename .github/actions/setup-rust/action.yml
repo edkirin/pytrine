@@ -1,0 +1,33 @@
+name: Set up Rust build
+description: Linux libraries GPUI links against, the toolchain from rust-toolchain.toml and the cargo cache.
+
+inputs:
+  cache-key:
+    description: Extra key for the cargo cache (e.g. test or release).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install system libraries
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          pkg-config \
+          libxcb1-dev libxcb-xkb-dev libx11-dev libx11-xcb-dev \
+          libxkbcommon-dev libxkbcommon-x11-dev \
+          libwayland-dev libvulkan-dev \
+          libfontconfig-dev libfreetype-dev
+
+    - name: Install Rust toolchain (rust-toolchain.toml)
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustup show active-toolchain
+
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
