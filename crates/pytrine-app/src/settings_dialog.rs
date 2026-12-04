@@ -894,6 +894,9 @@ impl DialogGeometry {
 
 /// The dialog title: drag it to move the dialog, double-click to restore
 /// the default size and position.
+/// Cancel, Apply and OK share one width.
+const FOOTER_BUTTON_WIDTH: Pixels = px(76.);
+
 fn drag_title(colors: theme::ThemeColors) -> impl IntoElement {
     div()
         .id("settings-drag")
@@ -1024,6 +1027,7 @@ pub fn open(project: Option<Entity<Project>>, window: &mut Window, cx: &mut App)
                     .child(
                         Button::new("settings-cancel")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .label("Cancel")
                             .on_click(move |_, window, cx| {
                                 let _ = &cancel;
@@ -1036,12 +1040,14 @@ pub fn open(project: Option<Entity<Project>>, window: &mut Window, cx: &mut App)
                     .child(
                         Button::new("settings-apply")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .label("Apply")
                             .on_click(move |_, _, cx| apply(&apply_draft, cx)),
                     )
                     .child(
                         Button::new("settings-ok")
                             .small()
+                            .min_w(FOOTER_BUTTON_WIDTH)
                             .primary()
                             .label("OK")
                             .on_click(move |_, window, cx| {
