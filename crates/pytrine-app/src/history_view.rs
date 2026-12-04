@@ -191,14 +191,16 @@ impl HistoryView {
         } else {
             run.counts.aggregate()
         };
-        let row = cx.app_theme().metrics.row;
+        // Two lines (label and details) at the UI font size, plus padding.
+        let rem = gpui_kit::component::theme::Theme::global(cx).font_size;
+        let (title_line, detail_line) = (rem * 1.3, rem * 1.1);
         div()
             .id(("run", ix))
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
-            .h(row + px(12.))
+            .h(title_line + detail_line + px(2.) + px(14.))
             .px_2()
             .when(selected, |d| d.bg(colors.selection))
             .hover(|d| d.bg(colors.hover))
@@ -209,9 +211,11 @@ impl HistoryView {
                     .flex_col()
                     .min_w_0()
                     .flex_1()
+                    .gap(px(2.))
                     .child(
                         div()
                             .text_sm()
+                            .line_height(title_line)
                             .text_color(colors.text)
                             .truncate()
                             .child(run.label.clone()),
@@ -219,6 +223,7 @@ impl HistoryView {
                     .child(
                         div()
                             .text_xs()
+                            .line_height(detail_line)
                             .text_color(colors.text_muted)
                             .truncate()
                             .child(format!(
@@ -602,10 +607,22 @@ impl Render for HistoryView {
                     )
                     .vertical_scrollbar(&self.list_scroll),
             );
+        let list_width = self.project.read(cx).panel_widths().history_list;
+        let project = self.project.clone();
         h_resizable("history-split")
+            .on_resize(move |state, _, cx| {
+                let Some(width) = state.read(cx).sizes().first().copied() else {
+                    return;
+                };
+                project.update(cx, |p, cx| {
+                    let mut widths = p.panel_widths();
+                    widths.history_list = f32::from(width).round();
+                    p.set_panel_widths(widths, cx);
+                });
+            })
             .child(
                 resizable_panel()
-                    .size(px(340.))
+                    .size(px(list_width))
                     .size_range(px(200.)..px(800.))
                     .child(list),
             )

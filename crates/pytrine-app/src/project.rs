@@ -49,6 +49,24 @@ pub struct LineFailure {
     owner: String,
 }
 
+/// Widths of resizable panels in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelWidths {
+    /// The result tree in run tabs.
+    pub run_tree: f32,
+    /// The run list in the history tab.
+    pub history_list: f32,
+}
+
+impl Default for PanelWidths {
+    fn default() -> Self {
+        Self {
+            run_tree: 380.,
+            history_list: 340.,
+        }
+    }
+}
+
 pub struct Project {
     root: PathBuf,
     tree: Option<Arc<FsNode>>,
@@ -66,6 +84,9 @@ pub struct Project {
     restore_interpreter: Option<PathBuf>,
     /// pytest-xdist workers, used when the interpreter has xdist.
     workers: Workers,
+    /// Panel widths shared by the run tabs and the history tab (saved
+    /// with the project's layout).
+    panel_widths: PanelWidths,
     /// `uv` executable, when the project is a uv project and uv is installed.
     uv: Option<PathBuf>,
     detecting_interpreters: bool,
@@ -160,6 +181,7 @@ impl Project {
             interpreter_chosen: false,
             restore_interpreter: None,
             workers: Workers::default(),
+            panel_widths: PanelWidths::default(),
             uv,
             detecting_interpreters: true,
             results: HashMap::new(),
@@ -399,6 +421,17 @@ impl Project {
 
     pub fn workers(&self) -> Workers {
         self.workers
+    }
+
+    pub fn panel_widths(&self) -> PanelWidths {
+        self.panel_widths
+    }
+
+    pub fn set_panel_widths(&mut self, widths: PanelWidths, cx: &mut Context<Self>) {
+        if widths != self.panel_widths {
+            self.panel_widths = widths;
+            cx.notify();
+        }
     }
 
     pub fn set_workers(&mut self, workers: Workers, cx: &mut Context<Self>) {

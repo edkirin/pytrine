@@ -15,7 +15,7 @@ use gpui_kit::*;
 use crate::code_view::CodeView;
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::history_view::{HistoryEvent, HistoryView};
-use crate::project::{Project, ProjectEvent, RunTarget};
+use crate::project::{PanelWidths, Project, ProjectEvent, RunTarget};
 use crate::run_view::{RunView, RunViewEvent};
 use crate::theme::ActiveTheme as _;
 use crate::ui::status_icon;
@@ -57,6 +57,8 @@ pub struct ProjectView {
     chosen_interpreter: Option<PathBuf>,
     /// Last seen worker count, to notice changes.
     workers: Workers,
+    /// Last seen panel widths, to notice changes.
+    panel_widths: PanelWidths,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,11 +71,18 @@ impl ProjectView {
             .as_deref()
             .and_then(Workers::parse)
             .unwrap_or_default();
+        let defaults = PanelWidths::default();
+        let valid = |w: Option<f32>| w.filter(|w| w.is_finite() && *w > 0.);
+        let panel_widths = PanelWidths {
+            run_tree: valid(state.run_tree_width).unwrap_or(defaults.run_tree),
+            history_list: valid(state.history_list_width).unwrap_or(defaults.history_list),
+        };
         project.update(cx, |p, cx| {
             if let Some(path) = state.interpreter.clone() {
                 p.restore_interpreter(path);
             }
             p.set_workers(workers, cx);
+            p.set_panel_widths(panel_widths, cx);
         });
         let explorer = cx.new(|cx| Explorer::new(project.clone(), &state, cx));
         let subscriptions = vec![
@@ -97,9 +106,14 @@ impl ProjectView {
                 let project = project.read(cx);
                 let chosen = project.chosen_interpreter().cloned();
                 let workers = project.workers();
-                if chosen != this.chosen_interpreter || workers != this.workers {
+                let widths = project.panel_widths();
+                if chosen != this.chosen_interpreter
+                    || workers != this.workers
+                    || widths != this.panel_widths
+                {
                     this.chosen_interpreter = chosen;
                     this.workers = workers;
+                    this.panel_widths = widths;
                     cx.emit(ProjectViewEvent::StateChanged);
                 }
                 cx.notify()
@@ -117,6 +131,7 @@ impl ProjectView {
                 .unwrap_or(DEFAULT_EXPLORER_WIDTH),
             chosen_interpreter: state.interpreter.clone(),
             workers,
+            panel_widths,
             _subscriptions: subscriptions,
         };
         if state.tabs.is_empty() {
@@ -223,6 +238,8 @@ impl ProjectView {
             tabs,
             active_tab,
             explorer_width: Some(self.explorer_width),
+            run_tree_width: Some(project.panel_widths().run_tree),
+            history_list_width: Some(project.panel_widths().history_list),
             interpreter: project.chosen_interpreter().cloned(),
             ..Default::default()
         }

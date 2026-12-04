@@ -69,6 +69,10 @@ pub struct ProjectState {
     pub active_file: Option<PathBuf>,
     /// Explorer panel width in logical pixels.
     pub explorer_width: Option<f32>,
+    /// Width of the result tree in run tabs.
+    pub run_tree_width: Option<f32>,
+    /// Width of the run list in the history tab.
+    pub history_list_width: Option<f32>,
     /// Interpreter picked by the user (not auto-detected).
     pub interpreter: Option<PathBuf>,
     /// pytest-xdist worker count (`auto`, `0`, `4`); `None` is the default.

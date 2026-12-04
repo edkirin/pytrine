@@ -104,7 +104,7 @@ places windows, so only size and state are restored there.
 Each project's UI state is saved there too and restored when the project is
 opened again (also after it was closed): expanded folders and the selected
 item in the explorer, the open tabs in order and the active one, the explorer
-width, an interpreter picked by hand in the status bar, and the xdist worker
+width, the width of the result tree (run tabs) and of the run list (history), an interpreter picked by hand in the status bar, and the xdist worker
 count. Run tabs come back with their result tree (every test report, captured
 output included), the process output, and the tree's collapsed nodes,
 selection, name filter, *show passed* and watch mode. They are written to

@@ -2167,6 +2167,7 @@ impl Render for RunView {
             .when_some(self.find_bar.as_ref(), |d, (bar, _)| d.child(bar.clone()))
             .child(div().flex_1().min_h_0().child(output));
 
+        let tree_width = self.project.read(cx).panel_widths().run_tree;
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -2176,9 +2177,22 @@ impl Render for RunView {
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("run-split")
+                        .on_resize({
+                            let project = self.project.clone();
+                            move |state, _, cx| {
+                                let Some(width) = state.read(cx).sizes().first().copied() else {
+                                    return;
+                                };
+                                project.update(cx, |p, cx| {
+                                    let mut widths = p.panel_widths();
+                                    widths.run_tree = f32::from(width).round();
+                                    p.set_panel_widths(widths, cx);
+                                });
+                            }
+                        })
                         .child(
                             resizable_panel()
-                                .size(px(380.))
+                                .size(px(tree_width))
                                 .size_range(px(180.)..px(1200.))
                                 .child(tree),
                         )
