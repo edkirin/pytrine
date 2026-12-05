@@ -11,6 +11,10 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- Pytrine 1.0: the first stable release.
+
 ## [0.1.2] - 2026-12-05
 
 ### Added
