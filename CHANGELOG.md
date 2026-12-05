@@ -11,6 +11,8 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-05
+
 ### Added
 
 - Run tests from an editor or the terminal: `--run` takes a path, a pytest
@@ -54,5 +56,6 @@ First public release.
 - Multiple projects in tabs with session restore, open in external editor,
   desktop notifications, find, go to line and soft wrap.
 
-[Unreleased]: https://github.com/edkirin/pytrine/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/edkirin/pytrine/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/edkirin/pytrine/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/edkirin/pytrine/releases/tag/v0.1.1
