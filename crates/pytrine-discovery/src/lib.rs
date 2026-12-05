@@ -27,6 +27,10 @@ pub struct StaticTest {
     pub qualname: Vec<String>,
     /// Zero-based line of the `def` / `class` keyword (after decorators).
     pub line: usize,
+    /// Zero-based first line of the definition, decorators included.
+    pub start_line: usize,
+    /// Zero-based last line of the definition (inclusive).
+    pub end_line: usize,
 }
 
 impl StaticTest {
@@ -106,6 +110,8 @@ fn collect(
         };
         let name = node_text(name_node, source).to_string();
         let line = def.start_position().row;
+        let start_line = child.start_position().row;
+        let end_line = child.end_position().row;
         match def.kind() {
             "function_definition" => {
                 let is_test = if unittest {
@@ -120,6 +126,8 @@ fn collect(
                         kind: TestKind::Function,
                         qualname,
                         line,
+                        start_line,
+                        end_line,
                     });
                 }
             }
@@ -145,6 +153,8 @@ fn collect(
                     kind: TestKind::Class,
                     qualname: qualname.clone(),
                     line,
+                    start_line,
+                    end_line,
                 });
                 collect(class_body, source, matchers, &qualname, is_unittest, out);
                 // A class without any tests is not worth a marker.
@@ -179,6 +189,15 @@ pub fn parse_tests(source: &str, matchers: &Matchers) -> Vec<StaticTest> {
         &mut out,
     );
     out
+}
+
+/// The innermost test class or function whose definition contains the
+/// zero-based `line` (decorators included).
+pub fn test_at_line(tests: &[StaticTest], line: usize) -> Option<&StaticTest> {
+    // Nested definitions follow their class, so the last match is innermost.
+    tests
+        .iter()
+        .rfind(|t| (t.start_line..=t.end_line).contains(&line))
 }
 
 /// Reads and parses a file if it is a test file by name.
@@ -259,6 +278,20 @@ class Other:
                 ("MathChecks::test_add".to_string(), TestKind::Function, 2),
             ]
         );
+    }
+
+    #[test]
+    fn finds_the_test_at_a_line() {
+        let src = "import pytest\n\n@pytest.mark.slow\ndef test_a():\n    pass\n\nX = 1\n\nclass TestK:\n    def test_m(self):\n        pass\n\n    def helper(self):\n        pass\n";
+        let tests = parse_tests(src, &Matchers::default());
+        let at = |line| test_at_line(&tests, line).map(StaticTest::node_suffix);
+        assert_eq!(at(0), None);
+        assert_eq!(at(2).as_deref(), Some("test_a")); // decorator
+        assert_eq!(at(4).as_deref(), Some("test_a"));
+        assert_eq!(at(6), None);
+        assert_eq!(at(8).as_deref(), Some("TestK"));
+        assert_eq!(at(10).as_deref(), Some("TestK::test_m"));
+        assert_eq!(at(13).as_deref(), Some("TestK"));
     }
 
     #[test]
