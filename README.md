@@ -252,6 +252,14 @@ Pytrine is built on [GPUI](https://www.gpui.rs/) (the UI framework behind the
 [tree-sitter](https://tree-sitter.github.io/) and, of course,
 [pytest](https://pytest.org/).
 
+## How Pytrine is made
+
+Pytrine is a human–AI collaboration. Its code is written by
+[Claude](https://claude.ai), Anthropic's AI model, with a human closely
+involved at every step: setting the direction, reviewing each change,
+testing it on real projects and deciding what ships. If something isn't
+right, [let us know](https://github.com/edkirin/pytrine/issues).
+
 ## License
 
 [MIT](Cargo.toml) © Eden Kirin

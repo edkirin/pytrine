@@ -13,8 +13,14 @@ fn main() {
 
     // Rerun (and count a build) when any crate's sources change.
     println!("cargo:rerun-if-changed={}", root.join("crates").display());
-    println!("cargo:rerun-if-changed={}", root.join("Cargo.toml").display());
-    println!("cargo:rerun-if-changed={}", root.join("Cargo.lock").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("Cargo.toml").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("Cargo.lock").display()
+    );
     // ...or when a commit / checkout moves HEAD (keeps the hash current).
     let head_log = root.join(".git/logs/HEAD");
     if head_log.exists() {
