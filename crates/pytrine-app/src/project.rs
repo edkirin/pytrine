@@ -95,6 +95,8 @@ pub struct Project {
     /// `uv` executable, when the project is a uv project and uv is installed.
     uv: Option<PathBuf>,
     detecting_interpreters: bool,
+    /// Incremented per detection; only the latest one's result is used.
+    detect_generation: u64,
     /// Latest status per test, keyed by `abs_path::qual::name[param]`.
     results: HashMap<String, TestStatus>,
     /// Aggregated counts keyed by absolute folder/file path and by
@@ -189,6 +191,7 @@ impl Project {
             panel_widths: PanelWidths::default(),
             uv,
             detecting_interpreters: true,
+            detect_generation: 0,
             results: HashMap::new(),
             aggregates: HashMap::new(),
             failures: HashMap::new(),
@@ -424,6 +427,15 @@ impl Project {
         self.restore_interpreter = Some(path);
     }
 
+    /// Switches to the interpreter at `path` (e.g. given on the command
+    /// line), detecting interpreters again so it is listed even when it is
+    /// outside the usual places. Runs wait for the detection.
+    pub fn use_interpreter(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.restore_interpreter = Some(path);
+        self.interpreter_chosen = false;
+        self.detect_interpreters(cx);
+    }
+
     pub fn workers(&self) -> Workers {
         self.workers
     }
@@ -466,15 +478,28 @@ impl Project {
     pub fn detect_interpreters(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         self.detecting_interpreters = true;
-        let configured = Some(self.settings.python.interpreter.trim())
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from);
-        let task = cx.background_spawn(async move {
-            pytrine_python::detect_with(&root, configured.as_deref())
-        });
+        self.detect_generation += 1;
+        let generation = self.detect_generation;
+        // An interpreter to restore (e.g. from the command line) is listed
+        // even when it is not in a usual place.
+        let configured: Vec<PathBuf> = self
+            .restore_interpreter
+            .iter()
+            .cloned()
+            .chain(
+                Some(self.settings.python.interpreter.trim())
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from),
+            )
+            .collect();
+        let task =
+            cx.background_spawn(async move { pytrine_python::detect_with(&root, &configured) });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
+                if this.detect_generation != generation {
+                    return; // A newer detection is running.
+                }
                 // Keep an interpreter the user picked, if it is still there.
                 let previous = this
                     .interpreter()
@@ -586,7 +611,6 @@ impl Project {
         }
         self.tests = tests;
     }
-
 
     pub fn tests_in(&self, path: &Path) -> Option<&Arc<Vec<StaticTest>>> {
         self.tests.get(path).filter(|t| !t.is_empty())

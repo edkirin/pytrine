@@ -146,8 +146,9 @@ tar xzf pytrine-v*-linux-x86_64.tar.gz
 install -Dm755 pytrine-v*/pytrine ~/.local/bin/pytrine
 ```
 
-To add Pytrine to your application menu, see
-[Desktop integration](docs/USER_GUIDE.md#desktop-integration).
+To add Pytrine to your application menu, with its icon, run
+`pytrine --install-desktop` (see
+[Desktop integration](docs/USER_GUIDE.md#desktop-integration)).
 
 ### From source
 
@@ -174,7 +175,13 @@ pytrine                                # welcome screen with recent projects
 pytrine ~/code/myproject               # open a project
 pytrine ~/code/myproject tests/x.py    # ...and show a file
 pytrine ~/code/myproject --run tests/  # ...and start a run right away
+pytrine --run tests/test_cart.py:42    # run the test at line 42
+pytrine --headless -m "not slow"       # run in the terminal, no window
 ```
+
+When Pytrine is already open, `pytrine --run ...` hands the run to that window
+and exits at once, so you can bind it to a key in Zed, Vim or any editor. See
+[Command line and editors](docs/USER_GUIDE.md#command-line-and-editors).
 
 Then run tests from the explorer's context menu, from the ▶ markers in the
 gutter, or with <kbd>Shift</kbd>+<kbd>F10</kbd> to run again.

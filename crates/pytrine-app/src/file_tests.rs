@@ -512,6 +512,8 @@ mod tests {
             kind,
             qualname: qualname.iter().map(|s| s.to_string()).collect(),
             line: 0,
+            start_line: 0,
+            end_line: 0,
         }
     }
 

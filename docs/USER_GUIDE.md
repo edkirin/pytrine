@@ -4,6 +4,7 @@ The full reference for using Pytrine. For an overview, see the
 [README](../README.md).
 
 - [Running tests](#running-tests)
+- [Command line and editors](#command-line-and-editors)
 - [Shortcuts](#shortcuts)
 - [Selecting, finding and wrapping text](#selecting-finding-and-wrapping-text)
 - [Links in the output](#links-in-the-output)
@@ -25,8 +26,9 @@ pytrine /path/to/project tests/x.py    # ...and preview a file
 pytrine /path/to/project --run tests/  # ...and start a run
 ```
 
-`--run` takes a path or a pytest node id and can be given more than once.
-`pytrine --version` prints the version.
+`--run` takes a path, a pytest node id or `FILE:LINE`, and can be given more
+than once. See [Command line and editors](#command-line-and-editors) for all
+options. `pytrine --version` prints the version.
 
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
 in the preview gutter (module, class, test), or with `--run`. A test file preview
@@ -51,6 +53,85 @@ not started.
 run toolbar shows a *Workers* picker (auto, off, or a count up to the number of
 CPUs). The default is `auto`; the choice is passed as `-n` on the next run (not
 at all when off) and remembered per project. Results from all workers stream in live.
+
+## Command line and editors
+
+```text
+pytrine [PROJECT [FILE]] [OPTIONS] [-- PYTEST_ARGS...]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--run TARGET` | Run a path, a node id (`tests/test_a.py::TestK::test_m`) or `FILE:LINE`: the innermost test class or function containing that line (1-based, decorators included; outside any test, the whole file). Repeat for several targets: they run together in one run. |
+| `-k EXPR` | Only tests matching the pytest `-k` expression. |
+| `-m MARKERS` | Only tests matching the pytest `-m` expression. |
+| `-n`, `--workers N` | pytest-xdist workers: `auto`, `off` or a number. Also sets the project's *Workers* picker. |
+| `--python PATH` | Interpreter to use. Also selects it in the status bar. |
+| `-- ARGS...` | Any other pytest arguments, e.g. `-- -x --lf`. |
+| `--headless` | No window: print pytest's output and exit with pytest's exit code. |
+| `--new-instance` | Open a new window instead of using a running Pytrine. |
+| `-h`, `--help` | List the options. |
+
+When `PROJECT` is omitted, it is found from the first target (or the current
+folder): the nearest folder with `pytest.ini`, `pyproject.toml`, `tox.ini`,
+`setup.cfg` or `setup.py`, else the nearest one with `.git`. Relative targets
+are resolved from `PROJECT` when it is given, else from the current folder.
+With only `-k`, `-m` or pytest arguments, all tests run.
+
+**A running Pytrine is reused.** When Pytrine is already open, `pytrine` sends
+the request to it: the project is opened (or focused) there, the run starts,
+and the command exits right away. This is what makes it handy from an editor:
+bind a key to `pytrine --run FILE:LINE` and results show in the Pytrine window.
+(The request goes over a socket in `$XDG_RUNTIME_DIR`, private to your user.
+Not available on Windows yet, where each start opens a window.)
+
+**Headless runs** use the same setup as the window: the interpreter picked for
+the project, `uv sync`, the worker count, the extra pytest arguments from the
+settings. They are saved to the run history too, so they show in the history
+tab. Ctrl+C stops the run (press it twice to kill it).
+
+### Zed
+
+Add tasks to `.zed/tasks.json` (or the global `tasks.json`) and bind them to
+keys with `task::Spawn`:
+
+```json
+[
+  {
+    "label": "pytrine: test at cursor",
+    "command": "pytrine",
+    "args": ["--run", "$ZED_FILE:$ZED_ROW"],
+    "hide": "always",
+    "reveal": "never"
+  },
+  {
+    "label": "pytrine: test file",
+    "command": "pytrine",
+    "args": ["--run", "$ZED_FILE"],
+    "hide": "always",
+    "reveal": "never"
+  },
+  {
+    "label": "pytrine: test at cursor (terminal)",
+    "command": "pytrine",
+    "args": ["--headless", "--run", "$ZED_FILE:$ZED_ROW"]
+  }
+]
+```
+
+### Vim / Neovim
+
+```vim
+" Results in the Pytrine window
+nnoremap <silent> <leader>tt :call system(['pytrine', '--run', expand('%:p') . ':' . line('.')])<CR>
+nnoremap <silent> <leader>tf :call system(['pytrine', '--run', expand('%:p')])<CR>
+" Results in a terminal split
+nnoremap <leader>tT :execute 'terminal pytrine --headless --run ' . shellescape(expand('%:p') . ':' . line('.'))<CR>
+```
+
+If no Pytrine is running, `system()` would wait until the window is closed;
+start Pytrine first, or use `jobstart()` (Neovim) / `job_start()` (Vim)
+instead.
 
 ## Shortcuts
 
@@ -207,21 +288,25 @@ watch_mode = "failed"
 
 ## Desktop integration
 
-`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
-version for 16–32 px. `assets/png/` has PNG renders (16–512 px). To add
-Pytrine to the application menu on Linux, run this from a clone of the
-repository:
+To add Pytrine to the application menu on Linux, with its icon:
 
 ```sh
-install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/pytrine.svg
-for s in 16 24 32 48 64 128 256 512; do
-  install -Dm644 assets/png/pytrine-$s.png ~/.local/share/icons/hicolor/${s}x${s}/apps/pytrine.png
-done
-install -Dm644 assets/pytrine.desktop ~/.local/share/applications/pytrine.desktop
+pytrine --install-desktop
 ```
 
-`pytrine` must be on `PATH`. The window's app id is `pytrine`, so the desktop
-shows this icon for its windows.
+This writes `pytrine.desktop` to `~/.local/share/applications` and the icons
+to `~/.local/share/icons/hicolor` (or under `$XDG_DATA_HOME`). The files are
+embedded in the binary, so no clone of the repository is needed. The entry
+starts the binary by its full path, so it doesn't have to be on `PATH`; run
+the command again after moving the binary. If the icon doesn't show right
+away, log out and in again (on KDE, `kbuildsycoca6` refreshes the menu).
+
+On Wayland the window icon comes only from this desktop entry: the desktop
+matches the window's app id (`pytrine`) to `pytrine.desktop`. Without it,
+windows get a generic icon.
+
+`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
+version for 16–32 px. `assets/png/` has PNG renders (16–512 px).
 
 The release archive has the same files: `pytrine.svg`, `icons/pytrine-*.png`
 and `pytrine.desktop`.
