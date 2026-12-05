@@ -44,6 +44,9 @@ How to run:
       --new-instance   Open a new window instead of sending the request to
                        a running Pytrine.
 
+      --install-desktop
+                       Add Pytrine to the application menu, with its icon
+                       (Linux), then exit.
   -h, --help           Show this help.
   -V, --version        Show the version.
 
@@ -55,6 +58,7 @@ and starts the run, then exits right away (handy from an editor).
 pub enum Command {
     Help,
     Version,
+    InstallDesktop,
     Open(Cli),
 }
 
@@ -123,6 +127,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         match name {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
+            "--install-desktop" if inline.is_none() => return Ok(Command::InstallDesktop),
             "--run" => cli
                 .runs
                 .push(value("a target (path, node id or FILE:LINE)")?),
@@ -382,6 +387,10 @@ mod tests {
         assert!(c.headless);
         assert_eq!(c.pytest_args, ["-x", "--lf"]);
         assert_eq!(parse(args(&["-V"])).unwrap(), Command::Version);
+        assert_eq!(
+            parse(args(&["--install-desktop"])).unwrap(),
+            Command::InstallDesktop
+        );
         assert!(parse(args(&["--bogus"])).is_err());
         assert!(parse(args(&["--run"])).is_err());
         assert!(parse(args(&["-n", "lots"])).is_err());

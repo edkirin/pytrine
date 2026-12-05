@@ -146,8 +146,9 @@ tar xzf pytrine-v*-linux-x86_64.tar.gz
 install -Dm755 pytrine-v*/pytrine ~/.local/bin/pytrine
 ```
 
-To add Pytrine to your application menu, see
-[Desktop integration](docs/USER_GUIDE.md#desktop-integration).
+To add Pytrine to your application menu, with its icon, run
+`pytrine --install-desktop` (see
+[Desktop integration](docs/USER_GUIDE.md#desktop-integration)).
 
 ### From source
 

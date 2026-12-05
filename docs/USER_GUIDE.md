@@ -288,21 +288,25 @@ watch_mode = "failed"
 
 ## Desktop integration
 
-`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
-version for 16–32 px. `assets/png/` has PNG renders (16–512 px). To add
-Pytrine to the application menu on Linux, run this from a clone of the
-repository:
+To add Pytrine to the application menu on Linux, with its icon:
 
 ```sh
-install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/pytrine.svg
-for s in 16 24 32 48 64 128 256 512; do
-  install -Dm644 assets/png/pytrine-$s.png ~/.local/share/icons/hicolor/${s}x${s}/apps/pytrine.png
-done
-install -Dm644 assets/pytrine.desktop ~/.local/share/applications/pytrine.desktop
+pytrine --install-desktop
 ```
 
-`pytrine` must be on `PATH`. The window's app id is `pytrine`, so the desktop
-shows this icon for its windows.
+This writes `pytrine.desktop` to `~/.local/share/applications` and the icons
+to `~/.local/share/icons/hicolor` (or under `$XDG_DATA_HOME`). The files are
+embedded in the binary, so no clone of the repository is needed. The entry
+starts the binary by its full path, so it doesn't have to be on `PATH`; run
+the command again after moving the binary. If the icon doesn't show right
+away, log out and in again (on KDE, `kbuildsycoca6` refreshes the menu).
+
+On Wayland the window icon comes only from this desktop entry: the desktop
+matches the window's app id (`pytrine`) to `pytrine.desktop`. Without it,
+windows get a generic icon.
+
+`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
+version for 16–32 px. `assets/png/` has PNG renders (16–512 px).
 
 The release archive has the same files: `pytrine.svg`, `icons/pytrine-*.png`
 and `pytrine.desktop`.

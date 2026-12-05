@@ -2,6 +2,7 @@ mod about;
 mod assets;
 mod cli;
 mod code_view;
+mod desktop;
 mod explorer;
 mod external;
 mod file_icons;
@@ -38,6 +39,13 @@ fn main() {
         Ok(cli::Command::Open(cli)) => cli,
         Ok(cli::Command::Help) => {
             print!("{}", cli::USAGE);
+            return;
+        }
+        Ok(cli::Command::InstallDesktop) => {
+            if let Err(err) = desktop::install() {
+                eprintln!("pytrine: {err:#}");
+                std::process::exit(1);
+            }
             return;
         }
         Ok(cli::Command::Version) => {
