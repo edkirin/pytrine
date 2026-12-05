@@ -1,0 +1,43 @@
+name: Changelog
+
+# Pull requests into develop must add an entry under Unreleased in
+# CHANGELOG.md, unless labeled `no-changelog` (docs, CI, refactoring). The
+# develop -> main release PR must have entries to release. Runs again when
+# labels change, separately from the tests.
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: Changelog
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check CHANGELOG.md
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+          SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
+        run: |
+          if [ "$BASE" = main ]; then
+            # Release PR: the release notes come from Unreleased.
+            python3 .github/scripts/changelog.py check
+          elif [ "$SKIP" = true ]; then
+            echo "Labeled no-changelog: not checked."
+          elif git diff --quiet "origin/$BASE...HEAD" -- CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::Add an entry under Unreleased in CHANGELOG.md, or label the pull request no-changelog."
+            exit 1
+          else
+            python3 .github/scripts/changelog.py check
+          fi

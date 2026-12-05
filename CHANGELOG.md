@@ -1,0 +1,58 @@
+# Changelog
+
+All notable changes to Pytrine are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+Add your change under **Unreleased** in the same pull request, in one of the
+sections `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` or `Security`.
+The release workflow turns Unreleased into the new version's section and uses
+it as the GitHub release notes.
+
+## [Unreleased]
+
+### Added
+
+- Run tests from an editor or the terminal: `--run` takes a path, a pytest
+  node id or `FILE:LINE` (the test at that line), with `-k`, `-m`,
+  `--workers`, `--python` and extra pytest arguments after `--`. The project
+  is found from the target when it isn't given. Ready-made Zed tasks and Vim
+  mappings are in the user guide.
+- `--headless` runs tests in the terminal without a window and exits with
+  pytest's exit code. Headless runs are saved to the run history.
+- `--install-desktop` adds Pytrine to the application menu, with its icon.
+  On Wayland this also gives windows the Pytrine icon.
+- `--help` lists all command line options.
+- The window title shows the active project.
+
+### Changed
+
+- A running Pytrine is reused: `pytrine` sends the request to the open window
+  (opens the project there and starts the run) and exits. `--new-instance`
+  opens a separate window. Not available on Windows yet.
+- Several `--run` targets now make a single run instead of one tab each.
+- The Linux release binary runs on distributions with glibc 2.35 or newer
+  (Ubuntu 22.04, Debian 12 and later); it needed glibc 2.39 before.
+
+## [0.1.1] - 2026-12-04
+
+First public release.
+
+### Added
+
+- Live results tree grouped by folder, module and class, with tracebacks,
+  captured output and clickable file links; rerun all, rerun failed, stop.
+- Test file preview with syntax highlighting, gutter run markers, inline
+  assertion errors and a Tests panel.
+- Run history with comparison between runs and the slowest tests.
+- Watch mode: rerun all, failed or changed tests when files change.
+- Interpreter detection (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, `PATH`),
+  `uv sync` for uv projects and pytest-xdist workers.
+- Command palette, quick open for files and tests, configurable shortcuts.
+- 15 color themes, font and density settings; global and per-project
+  settings.
+- Multiple projects in tabs with session restore, open in external editor,
+  desktop notifications, find, go to line and soft wrap.
+
+[Unreleased]: https://github.com/edkirin/pytrine/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/edkirin/pytrine/releases/tag/v0.1.1
