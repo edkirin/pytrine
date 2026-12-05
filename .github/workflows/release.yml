@@ -1,9 +1,10 @@
 name: Release
 
 # Flow: feature branches are merged into develop (no release); merging the
-# develop -> main pull request releases:
+# develop -> main pull request releases. Pull requests must pass the tests
+# before they can be merged (pr.yml and the rulesets); after the merge:
 #
-#   1. tests on main
+#   1. tests on main again (the merge result, before anything is published)
 #   2. version bump (commit + tag, local)
 #   3. Linux release build
 #   4. push main and the tag, publish the GitHub release
@@ -40,7 +41,10 @@ jobs:
   release:
     name: Bump, build and push
     needs: tests
-    runs-on: ubuntu-24.04
+    # The binary needs the glibc it was built against or newer: build on the
+    # oldest supported runner so it also starts on older distributions
+    # (glibc 2.35: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and newer).
+    runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.bump.outputs.tag }}
     steps:

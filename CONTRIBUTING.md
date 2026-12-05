@@ -93,17 +93,19 @@ PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
 GitHub Actions (`.github/`). Feature branches are merged into `develop`
 (the default branch); merging `develop` into `main` makes a release.
 
-- **New commits pushed to a pull request into `develop` or `main`**
-  (`pr.yml`, not when the PR is opened): clippy (`-D warnings`) and all
-  tests on the PR branch, including the end-to-end
-  tests against real pytest and pytest-xdist. Merging into `develop` does
-  nothing more.
+- **Pull request into `develop` or `main` opened, reopened or pushed to**
+  (`pr.yml`): `cargo fmt --check`, clippy (`-D warnings`) and all tests on
+  the PR branch, including the end-to-end tests against real pytest and
+  pytest-xdist. The rulesets require this check (`tests / Clippy and tests`)
+  to pass before the PR can be merged. Merging into `develop` does nothing
+  more.
 - **`develop` → `main` PR merged** (`release.yml`):
   1. the same tests on `main`;
   2. bumps the workspace version in `Cargo.toml` / `Cargo.lock` (patch; label
      the PR `release:minor` or `release:major` for a bigger bump), commits
      `Release vX.Y.Z` and tags `vX.Y.Z`;
-  3. builds the Linux x86_64 release binary;
+  3. builds the Linux x86_64 release binary (on Ubuntu 22.04, so it runs
+     on distributions with glibc 2.35 or newer);
   4. pushes `main` and the tag and publishes the GitHub release
      (`pytrine-vX.Y.Z-linux-x86_64.tar.gz` with a SHA-256 checksum);
   5. merges `main` back into `develop`.

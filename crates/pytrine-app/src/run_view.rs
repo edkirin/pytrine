@@ -1715,7 +1715,7 @@ impl RunView {
                         .small()
                         .icon(IconName::Copy)
                         .when_some(label("Copy command"), |b, l| b.label(l))
-                    .tooltip("Copy as shell command")
+                        .tooltip("Copy as shell command")
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                         }),
