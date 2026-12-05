@@ -365,36 +365,37 @@ fn render_row(p: RowProps) -> AnyElement {
     let group: SharedString = format!("file-test-{i}").into();
     let is_class = test.kind == TestKind::Class;
 
-    let chevron = div()
-        .w(px(16.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .when(row.has_children, |d| {
-            let view = view.clone();
-            let qualname = qualname.clone();
-            d.child(
-                div()
-                    .id(("file-test-chevron", i))
-                    .child(
-                        Icon::new(if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .xsmall()
-                        .text_color(colors.text_muted),
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        view.update(cx, |this, cx| {
-                            this.toggle_collapsed(qualname.clone());
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-            )
-        });
+    let chevron =
+        div()
+            .w(px(16.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .when(row.has_children, |d| {
+                let view = view.clone();
+                let qualname = qualname.clone();
+                d.child(
+                    div()
+                        .id(("file-test-chevron", i))
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .xsmall()
+                            .text_color(colors.text_muted),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            view.update(cx, |this, cx| {
+                                this.toggle_collapsed(qualname.clone());
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                )
+            });
 
     let run_button = {
         let view = view.clone();
@@ -486,9 +487,13 @@ fn render_row(p: RowProps) -> AnyElement {
                             .ok();
                     }),
             )
-            .item(PopupMenuItem::new("Go to source").on_click(move |_, _, cx| {
-                go_view.update(cx, |this, cx| this.select(&go_test, cx)).ok();
-            }))
+            .item(
+                PopupMenuItem::new("Go to source").on_click(move |_, _, cx| {
+                    go_view
+                        .update(cx, |this, cx| this.select(&go_test, cx))
+                        .ok();
+                }),
+            )
             .separator()
             .item(
                 PopupMenuItem::new("Copy pytest node id")
@@ -512,6 +517,8 @@ mod tests {
             kind,
             qualname: qualname.iter().map(|s| s.to_string()).collect(),
             line: 0,
+            start_line: 0,
+            end_line: 0,
         }
     }
 

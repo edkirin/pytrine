@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pytrine_core::{Session, WindowMode, WindowState};
 
+use crate::cli::OpenRequest;
 use crate::explorer::project_name;
 use crate::keymap::*;
 use crate::project_view::{ProjectView, ProjectViewEvent};
@@ -24,6 +25,8 @@ pub struct Workspace {
     active: Option<usize>,
     session: Session,
     focus: FocusHandle,
+    /// Window title last set, to update it only when it changes.
+    title: String,
     _save_task: Option<Task<()>>,
     /// Watches the global settings file for outside edits.
     _settings_watcher: Option<crate::watcher::FsWatcher>,
@@ -37,9 +40,7 @@ impl Workspace {
     /// Restores the projects of `session`, then opens `project` (from the
     /// command line) and makes it active.
     pub fn new(
-        project: Option<PathBuf>,
-        file: Option<PathBuf>,
-        runs: Vec<String>,
+        request: OpenRequest,
         session: Session,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,6 +71,7 @@ impl Workspace {
             active: None,
             session: session.clone(),
             focus: cx.focus_handle(),
+            title: String::new(),
             _save_task: None,
             _settings_watcher: watch_settings_file(cx),
             _subscriptions: subscriptions,
@@ -86,25 +88,58 @@ impl Workspace {
                 Some(0)
             });
 
-        if let Some(path) = project {
-            this.open_project(path.clone(), cx);
-            if let Some(project) = this.active_project().cloned() {
-                if let Some(file) = file {
-                    project.update(cx, |p, cx| p.open_file(path.join(file), None, cx));
-                }
-                for target in runs {
-                    let target = crate::project::RunTarget {
-                        label: target.clone(),
-                        args: vec![target],
-                    };
-                    project.update(cx, |p, cx| p.run(target, cx));
-                }
-            }
-        }
+        this.open_request(request, cx);
         this.record_window(window);
         this.record_all_project_states(cx);
         this.save_session_now();
         this
+    }
+
+    /// Opens the project of a command line request (from this process or
+    /// another `pytrine`), shows its file and starts its run.
+    pub fn open_request(&mut self, request: OpenRequest, cx: &mut Context<Self>) {
+        let Some(path) = request.project.clone() else {
+            return;
+        };
+        self.open_project(path, cx);
+        let Some(view) = self.active_project().cloned() else {
+            return;
+        };
+        let project = view.read(cx).project().clone();
+        project.update(cx, |p, cx| {
+            if let Some(workers) = request.workers() {
+                p.set_workers(workers, cx);
+            }
+            if let Some(python) = request.python.clone() {
+                p.use_interpreter(python, cx);
+            }
+        });
+        view.update(cx, |p, cx| {
+            if let Some(file) = request.file.clone() {
+                p.open_file(file, None, cx);
+            }
+            if let Some(run) = request.run.clone() {
+                p.run(
+                    crate::project::RunTarget {
+                        label: run.label,
+                        args: run.args,
+                    },
+                    cx,
+                );
+            }
+        });
+    }
+
+    /// Sets the window title to the active project: `myproject — Pytrine`.
+    fn update_title(&mut self, window: &mut Window, cx: &App) {
+        let title = match self.active_project() {
+            Some(view) => format!("{} — Pytrine", project_name(&Self::project_root(view, cx))),
+            None => "Pytrine".to_string(),
+        };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -749,7 +784,8 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_title(window, cx);
         let colors = cx.app_theme().colors;
         let body = match self.active_project() {
             Some(project) => project.clone().into_any_element(),

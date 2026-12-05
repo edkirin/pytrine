@@ -1,12 +1,11 @@
 name: Pull request
 
-# Tests the head branch of a pull request (feature branches into develop,
-# develop into main) when new commits are pushed to it; opening the pull
-# request does not run them.
+# Tests a pull request (feature branches into develop, develop into main)
+# when it is opened or reopened and when new commits are pushed to it. The
+# rulesets (.github/rulesets/) require this check to pass before merging.
 on:
   pull_request:
     branches: [develop, main]
-    types: [synchronize]
 
 permissions:
   contents: read

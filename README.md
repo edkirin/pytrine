@@ -1,294 +1,265 @@
+<div align="center">
+
+<img src="assets/icon.svg" alt="Pytrine logo" width="128" height="128">
+
 # Pytrine
 
-A fast, standalone GUI test runner for Python (pytest) projects, built with
-Rust and [GPUI](https://www.gpui.rs/) via [gpui-kit](https://gpui-kit.com).
+**A fast, native GUI test runner for Python.**
 
-**Status:** phase 3. Phase 1 (MVP) brought interpreter detection, static test
-detection with explorer and gutter markers, and running tests through a pytest
-plugin with a live result tree, output, summary, rerun / rerun failed / stop
-and clickable tracebacks. Phase 3 adds watch mode, the command palette, quick
-open, configurable shortcuts, run history with comparison and slowest tests,
-an external editor, desktop notifications and a settings dialog.
+Run, watch and explore your pytest suite in a dedicated window, without an IDE.
 
-## Running
+[![Latest release](https://img.shields.io/github/v/release/edkirin/pytrine?sort=semver)](https://github.com/edkirin/pytrine/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
+[![pytest](https://img.shields.io/badge/for-pytest-0A9EDC.svg)](https://pytest.org/)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-```sh
-cargo run --release -- /path/to/project            # open a project
-cargo run --release -- /path/to/project tests/x.py # ...and preview a file
-cargo run --release -- /path/to/project --run tests/ # ...and start a run
-```
+[Features](#features) ·
+[Install](#install) ·
+[Quick start](#quick-start) ·
+[Roadmap](#roadmap) ·
+[Contributing](#contributing) ·
+[User guide](docs/USER_GUIDE.md)
 
-The Makefile wraps the common commands: `make run` (debug build, arguments in
-`ARGS`, e.g. `make run ARGS=/path/to/project`), `make build` and
-`make build-release` (binary in `target/release/pytrine`).
+<br>
 
-Run tests from the explorer's context menu (folder or file), from the ▶ icons
-in the preview gutter (module, class, test), or with `--run`. A test file preview
-has a *Tests* panel on its left listing the file's classes and test functions
-with their last status: click one to show it in the source, double-click (or
-its ▶ button) to run it. Its toolbar runs the whole file or only its failed
-tests, filters by name, expands / collapses classes and hides the panel
-(Alt+T or *Tests panel* in the preview's context menu brings it back). Its
-width and visibility are kept per project. The interpreter
-is detected automatically (`.venv`, `venv`, `env`, `$VIRTUAL_ENV`, then
-`python3` on `PATH`) and can be changed from the status bar.
+<img src="docs/screenshots/test-run.png" alt="Pytrine showing a test run with a live result tree and a failing test's traceback" width="900">
 
-**uv projects** (a `uv.lock` in the root and `uv` on `PATH`, shown as `uv` in
-the status bar): every run first does `uv sync` in the project root, with its
-output in the run's output panel. This happens when the selected interpreter is
-the project environment (`$UV_PROJECT_ENVIRONMENT` or `.venv`) or when that
-environment doesn't exist yet. After a sync that created the environment, the
-interpreter is detected again. If the sync fails, the run stops and pytest is
-not started.
+</div>
 
-**pytest-xdist:** when the selected interpreter has pytest-xdist installed, the
-run toolbar shows a *Workers* picker (auto, off, or a count up to the number of
-CPUs). The default is `auto`; the choice is passed as `-n` on the next run (not
-at all when off) and remembered per project. Results from all workers stream in live.
+## Why Pytrine?
 
-The toolchain is pinned in `rust-toolchain.toml` (gpui needs a recent Rust).
+Running `pytest` in a terminal works fine until the suite grows. Then you
+scroll back through hundreds of lines to find a traceback, copy node ids by
+hand to rerun one test, and lose track of what broke since the last run.
+IDE test runners solve this, but they come with the whole IDE.
 
-### Shortcuts
+Pytrine is just the test runner: a standalone desktop app written in Rust
+on the GPU-accelerated [GPUI](https://www.gpui.rs/) framework. It opens in
+an instant, stays responsive with large suites, and works with whatever
+editor you already use.
 
-| Shortcut (Linux/Windows) | macOS          | Action                      |
-| ------------------------ | -------------- | --------------------------- |
-| Ctrl+Shift+P             | Cmd+Shift+P    | Command palette             |
-| Ctrl+P                   | Cmd+P          | Go to file or test          |
-| Ctrl+O                   | Cmd+O          | Open project                |
-| Ctrl+,                   | Cmd+,          | Settings                    |
-| Shift+F10                | Shift+F10      | Rerun                       |
-| Ctrl+Shift+F10           | Cmd+Shift+F10  | Rerun failed tests          |
-| Ctrl+F2                  | Cmd+F2         | Stop run                    |
-| Ctrl+H                   | Cmd+Y          | Run history                 |
-| Ctrl+Alt+E               | Cmd+Option+E   | Open in external editor     |
-| Ctrl+F                   | Cmd+F          | Find in preview / output    |
-| F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
-| Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
-| Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
-| Alt+T                    | Option+T       | Toggle tests panel (preview)        |
-| Ctrl+W                   | Cmd+W          | Close tab                   |
-| Ctrl+Shift+W             | Cmd+Option+W   | Close other tabs            |
-| Ctrl+Q                   | Cmd+Q          | Quit                        |
-| Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected text          |
-| Ctrl+A                   | Cmd+A          | Select all (output, preview) |
+## Features
 
-*Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
-default shortcut; all actions are in the command palette. Shortcuts can be
-changed on the *Keymap* page of the settings or in the `[keymap]` section of
-the settings file (`rerun = "ctrl-r"`, an empty string unbinds). Conflicts and
-invalid keystrokes are flagged in the dialog.
+### Live results as tests run
 
-Text in the preview and in the output is selectable with the mouse (drag,
-double-click for a word, triple-click for a line, Shift+click to extend) and
-copied with Ctrl+C or the context menu. The preview's context menu also has
-*Run* and *Copy pytest node id* on lines with a test, and *Open in external
-editor* at the clicked line.
+Results stream into a tree grouped by folder, module and class while pytest
+is still running. Pick a failed test to see its traceback, captured output
+and crash location. File references in tracebacks are links: click one to
+open the file at that line. Jump between failures with *Previous / Next
+failure*, filter the tree by name, and run everything again, only the
+failures, or stop the run, all from the keyboard.
 
-Soft wrap (Alt+Z, or *Soft wrap* in the context menu) wraps long lines of
-the active preview or run output to the width of the view, breaking after a
-space where possible; it is set per tab.
+### Tests next to the source
 
-Find (Ctrl+F) searches the active preview or the run tab's output: matches
-are highlighted, Enter / Shift+Enter (or F3 / Shift+F3, which also reopen a
-closed bar with the last query) move between them, Escape closes the bar.
-A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
-`line` or `line:column`. The filter above the result tree shows tests whose
-name matches (with their parents and everything below a matching group), and
-the arrow buttons in the run toolbar jump to the previous / next failed test.
-The run toolbar buttons have text labels; *Show labels* in the toolbar's
-right-click menu (or Settings → Appearance → Toolbar labels) switches to icons
-only.
+<img src="docs/screenshots/test-file-preview.png" alt="Test file preview with a tests panel, gutter run markers and an inline assertion error" width="900">
 
-Source references in the output (`tests/x.py:12`, `File "...", line 3`) are
-links: a click opens the file at that line, and their context menu has *Copy
-path* (relative to the project root) and *Copy path from system root*
-(absolute).
+Open any test file to see its source with syntax highlighting, a ▶ marker in
+the gutter for every module, class and test, and the latest result of each.
+The failing line is highlighted with the assertion error inline. A *Tests*
+panel lists the file's classes and tests: click to jump, double-click to run.
+Tests are found by parsing the source with tree-sitter, before anything is
+run.
 
-Several projects can be open at once, each in its own tab in the header. Open
-projects, the active one, and the window size, position and state (normal /
-maximized / fullscreen) are saved to `~/.local/share/pytrine/session.toml`
-(platform data dir) and restored on the next start. A project given on the
-command line is opened in addition and made active. On Wayland the compositor
-places windows, so only size and state are restored there.
+### Run history and comparison
 
-Each project's UI state is saved there too and restored when the project is
-opened again (also after it was closed): expanded folders and the selected
-item in the explorer, the open tabs in order and the active one, the explorer
-width, the width of the result tree (run tabs) and of the run list (history), an interpreter picked by hand in the status bar, and the xdist worker
-count. Run tabs come back with their result tree (every test report, captured
-output included), the process output, and the tree's collapsed nodes,
-selection, name filter, *show passed* and watch mode. They are written to
-`~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
-project is closed; a run still going at that moment is restored as
-interrupted. The history tab is not restored.
-The welcome screen lists recently opened projects. With *Restore the previous
-session* turned off in the settings, the session is not restored.
+<img src="docs/screenshots/run-history.png" alt="Run history listing past runs, fixed and still failing tests, and the slowest tests" width="900">
 
-### Command palette and quick open
+Every run is saved. The summary tells you what changed since the last run of
+the same target, and the history tab compares any two runs: **new failures,
+fixed, still failing, added and removed tests**. It also ranks the slowest
+tests, so you can see where the time goes.
 
-The command palette (Ctrl+Shift+P, or the search button in the header) lists
-every action with its shortcut. Quick open (Ctrl+P) fuzzy-searches the
-project's files and tests (`test_name`, `Class::test`, `tests/x.py`) and opens
-the file at the chosen test.
+### Keyboard first
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/command-palette.png" alt="Command palette listing actions with their shortcuts"></td>
+<td width="50%"><img src="docs/screenshots/quick-open.png" alt="Quick open fuzzy-searching tests by name"></td>
+</tr>
+<tr>
+<td align="center"><b>Command palette</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>): every action and its shortcut</td>
+<td align="center"><b>Quick open</b> (<kbd>Ctrl</kbd>+<kbd>P</kbd>): fuzzy search across files <i>and</i> tests</td>
+</tr>
+</table>
+
+Every shortcut can be changed in the settings, which flag conflicts as you
+type.
 
 ### Watch mode
 
-The eye button in the run toolbar turns on watch mode for that run tab: when a
-`.py` file in the project changes, the run starts again. The dropdown next to
-it chooses what is rerun: *all* (the same target), *failed* (the failed tests,
-or everything if none failed) or *changed* (the changed test files, or the
-whole target if none of them is a test file). Changes during a run are queued
-until it finishes. The file tree, test markers and open previews follow file
-changes on disk whether or not watch mode is on.
+Turn on the 👁 *Watch* toggle and Pytrine reruns tests when a `.py` file
+changes. Choose what to rerun: everything, only the failed tests, or only the
+test files that changed. The file tree, gutter markers and open files also
+follow changes on disk.
 
-### Run history
+### Fits your Python setup
 
-Every finished run is saved (without captured output) to
-`~/.local/share/pytrine/history/<project>-<hash>/` (platform data dir), keeping
-the last *Runs kept in history* (default 50). The run summary compares the run
-with the previous run of the same target (new failures, fixed). The history
-tab (Ctrl+H or the clock button in the run toolbar) lists past runs; for each
-it shows the comparison with an earlier run of your choice (new failures,
-fixed, still failing, new and removed tests), the 20 slowest tests, and
-buttons to open the results or run the target again.
+- **Finds the interpreter on its own:** `.venv`, `venv`, `env`,
+  `$VIRTUAL_ENV`, then `python3` on `PATH`. You can switch it from the status
+  bar.
+- **uv projects:** when a `uv.lock` is present, Pytrine runs `uv sync` before
+  each run, so the environment is always up to date.
+- **pytest-xdist:** when it's installed, a *Workers* picker runs the suite in
+  parallel (`auto`, off, or a fixed count), and results from all workers
+  stream in live.
+- **Uses your pytest config:** `pyproject.toml`, `pytest.ini`, `setup.cfg`
+  and `tox.ini` are read, and you can add extra pytest arguments globally or
+  for one project.
 
-### External editor
+### Make it yours
 
-*Open in external editor* is in the context menus of the explorer, the
-preview gutter and the result tree, and works on the active tab (Ctrl+Alt+E).
-The command is set in *Settings → Editor*, with presets for VS Code, PyCharm,
-Zed, Neovim and Sublime Text. `{file}`, `{line}` and `{column}` are replaced;
-without `{file}` the path is appended. An empty command opens the file with
-the system default application.
+<img src="docs/screenshots/themes.png" alt="The same view in Pytrine Light, Tokyo Night, Catppuccin Latte and Gruvbox Dark" width="900">
 
-### Notifications
+**15 color themes:** Pytrine Light and Dark, One Dark and One Light,
+GitHub Dark and Light, Dracula, Monokai, Solarized Dark and Light, Nord,
+Gruvbox Dark, Tokyo Night, and Catppuccin Mocha and Latte. You can also
+change fonts, density and toolbar style.
 
-When a run finishes, a desktop notification shows the result: always, only
-while the window is unfocused (default), or never, optionally only for failed
-runs.
+<img src="docs/screenshots/settings.png" alt="Settings dialog, Appearance page" width="900">
 
-## Settings
+Settings can be global or per project (`.pytrine/settings.toml`, which you
+can commit and share with your team). Both files are watched, so edits made
+by hand apply right away.
 
-Settings (Ctrl+, or the gear in the header) are grouped into Appearance
-(theme, fonts, density, durations), Explorer (hidden files, `.gitignore`,
-tests only), Editor, Python (interpreter, extra pytest arguments, uv sync),
-Runner (failure focus, reuse of run tabs, history limit, output limit, stop
-timeout, watch mode), Notifications, Keymap and General. Apply / OK save;
-Cancel reverts the appearance preview. Drag the title to move the dialog and
-the bottom-right corner to resize it; a double-click on the title restores the
-default. Position and size are kept until the app quits.
+### Small things that add up
 
-Global settings are in `~/.config/pytrine/settings.toml` (platform config
-dir). The Explorer, Editor, Python and Runner pages have a *Global / This
-project* switch: project values go to `.pytrine/settings.toml` in the project
-root and override the global ones. Only changed values are written. Both files
-are watched, so edits made by hand apply right away; an invalid file is
-ignored with a warning in the log.
+- **Multiple projects** in tabs. Pytrine restores your session on start:
+  open projects, tabs, run results, panel sizes and the window position.
+- **Open in your editor:** jump from any test or traceback line to VS Code,
+  PyCharm, Zed, Neovim, Sublime Text or a command of your own, at the exact
+  line.
+- **Desktop notifications** when a run finishes while you're in another
+  window.
+- **Find** in sources and output, **go to line**, **soft wrap**, copyable text
+  everywhere, and *Copy pytest node id* / *Copy command* for the terminal.
 
-```toml
-# .pytrine/settings.toml
-[python]
-pytest_args = ["-x", "--maxfail=3"]
-uv_sync = false
+## Install
 
-[runner]
-watch_mode = "failed"
-```
+### Prebuilt binary (Linux x86_64)
 
-## Layout
-
-| Crate               | Contents                                                          |
-| ------------------- | ----------------------------------------------------------------- |
-| `pytrine-core`      | UI-free model: file tree, settings layers, session, fuzzy matching |
-| `pytrine-python`    | Interpreter / virtualenv detection, pytest version probing        |
-| `pytrine-discovery` | pytest config reading, static test detection (tree-sitter)        |
-| `pytrine-runner`    | Process control, plugin protocol, result tree, output, history    |
-| `pytrine-app`       | GPUI app: workspace, explorer, preview, run/history tabs, dialogs |
-| `python/pytrine_plugin.py` | pytest plugin, embedded in the binary                      |
-
-### Runner protocol
-
-The plugin is written to a temp dir and loaded with `-p pytrine_plugin`. It
-connects to a loopback TCP port (`PYTRINE_PORT`) and streams JSON lines:
-`session_started`, `collected`, `collect_error`, `test_started`,
-`test_finished` (outcome, duration, captured output, traceback, crash
-location) and `session_finished`. pytest runs in its own process group so
-Stop (SIGINT, then SIGKILL on a second click or after the stop timeout) reaches
-all child processes.
-
-### Theme
-
-UI code never hardcodes colors. `pytrine-app/src/theme.rs` defines semantic
-roles (`surface`, `text_muted`, `selection`, `status_failed`, `syntax.keyword`,
-...) and pushes them into gpui-component's theme so library widgets match.
-Pytrine's own light and dark palettes are defined there in full; the other
-themes (One Dark/Light, GitHub Dark/Light, Dracula, Monokai, Solarized,
-Nord, Gruvbox, Tokyo Night, Catppuccin) are compact specs in
-`theme/palettes.rs` from which every role is derived. A new theme is a new
-spec plus a `ThemeKind` variant; it is chosen in *Settings → Appearance*.
-
-## Development
+Download the latest `pytrine-vX.Y.Z-linux-x86_64.tar.gz` from
+[**Releases**](https://github.com/edkirin/pytrine/releases/latest), then:
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets
-# end-to-end runner tests need a Python with pytest:
-PYTRINE_TEST_PYTHON=/path/to/venv/bin/python cargo test -p pytrine-runner
+tar xzf pytrine-v*-linux-x86_64.tar.gz
+install -Dm755 pytrine-v*/pytrine ~/.local/bin/pytrine
 ```
 
-## Icon and desktop entry
+To add Pytrine to your application menu, with its icon, run
+`pytrine --install-desktop` (see
+[Desktop integration](docs/USER_GUIDE.md#desktop-integration)).
 
-`assets/icon.svg` is the app icon; `assets/icon-small.svg` is a simplified
-version for 16–32 px. `assets/png/` has PNG renders (16–512 px). To add
-Pytrine to the application menu on Linux:
+### From source
+
+You need a [Rust toolchain](https://rustup.rs/). The version is pinned in
+`rust-toolchain.toml`, and rustup installs it for you.
 
 ```sh
-install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/pytrine.svg
-for s in 16 24 32 48 64 128 256 512; do
-  install -Dm644 assets/png/pytrine-$s.png ~/.local/share/icons/hicolor/${s}x${s}/apps/pytrine.png
-done
-install -Dm644 assets/pytrine.desktop ~/.local/share/applications/pytrine.desktop
+git clone https://github.com/edkirin/pytrine.git
+cd pytrine
+cargo build --release      # binary: target/release/pytrine
 ```
 
-`pytrine` must be on `PATH`. The window's app id is `pytrine`, so the desktop
-shows this icon for its windows.
+Linux is the tested platform. macOS and Windows support is in the code but
+not yet tested, so reports from those platforms are very welcome.
 
-## CI and releases
+Pytrine runs your tests with the project's own Python, which needs
+**pytest** installed. Nothing has to be added to your project: Pytrine's
+pytest plugin is built into the binary.
 
-GitHub Actions (`.github/`). Feature branches are merged into `develop`
-(the default branch); merging `develop` into `main` makes a release.
+## Quick start
 
-- **New commits pushed to a pull request into `develop` or `main`**
-  (`pr.yml`, not when the PR is opened): clippy (`-D warnings`) and all
-  tests on the PR branch, including the end-to-end
-  tests against real pytest and pytest-xdist. Merging into `develop` does
-  nothing more.
-- **`develop` → `main` PR merged** (`release.yml`):
-  1. the same tests on `main`;
-  2. bumps the workspace version in `Cargo.toml` / `Cargo.lock` (patch; label
-     the PR `release:minor` or `release:major` for a bigger bump), commits
-     `Release vX.Y.Z` and tags `vX.Y.Z`;
-  3. builds the Linux x86_64 release binary;
-  4. pushes `main` and the tag and publishes the GitHub release
-     (`pytrine-vX.Y.Z-linux-x86_64.tar.gz` with a SHA-256 checksum);
-  5. merges `main` back into `develop`.
+```sh
+pytrine                                # welcome screen with recent projects
+pytrine ~/code/myproject               # open a project
+pytrine ~/code/myproject tests/x.py    # ...and show a file
+pytrine ~/code/myproject --run tests/  # ...and start a run right away
+pytrine --run tests/test_cart.py:42    # run the test at line 42
+pytrine --headless -m "not slow"       # run in the terminal, no window
+```
 
-  Nothing is pushed unless the tests and the build succeed. PRs into `main`
-  from other branches don't release.
+When Pytrine is already open, `pytrine --run ...` hands the run to that window
+and exits at once, so you can bind it to a key in Zed, Vim or any editor. See
+[Command line and editors](docs/USER_GUIDE.md#command-line-and-editors).
 
-`main` and `develop` are protected by the rulesets in `.github/rulesets/`
-(no direct pushes, no force pushes, no deletion; changes only through pull
-requests). Only deploy keys bypass them, so the release workflow pushes with
-a deploy key:
+Then run tests from the explorer's context menu, from the ▶ markers in the
+gutter, or with <kbd>Shift</kbd>+<kbd>F10</kbd> to run again.
 
-1. `ssh-keygen -t ed25519 -N "" -C "pytrine-release" -f release_key`
-2. Settings → Deploy keys → *Add deploy key*: paste `release_key.pub`, tick
-   *Allow write access*.
-3. Settings → Secrets and variables → Actions → *New repository secret*:
-   `RELEASE_DEPLOY_KEY` = contents of `release_key`. Delete both key files.
-4. Settings → Actions → General → Workflow permissions: *Read and write*
-   (the GitHub release is created with `GITHUB_TOKEN`).
-5. Settings → Rules → Rulesets → *New ruleset* → *Import a ruleset*:
-   import `protect-main.json` and `protect-develop.json`.
-6. Settings → General → Default branch: `develop`, so new pull requests
-   target it.
+<details>
+<summary><b>Default keyboard shortcuts</b></summary>
+
+| Linux / Windows                                  | macOS                                          | Action                    |
+| ------------------------------------------------ | ---------------------------------------------- | ------------------------- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>    | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>   | Command palette           |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd>                     | <kbd>Cmd</kbd>+<kbd>P</kbd>                    | Go to file or test        |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd>                     | <kbd>Cmd</kbd>+<kbd>O</kbd>                    | Open project              |
+| <kbd>Shift</kbd>+<kbd>F10</kbd>                  | <kbd>Shift</kbd>+<kbd>F10</kbd>                | Rerun                     |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd>  | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd> | Rerun failed tests        |
+| <kbd>Ctrl</kbd>+<kbd>F2</kbd>                    | <kbd>Cmd</kbd>+<kbd>F2</kbd>                   | Stop run                  |
+| <kbd>Ctrl</kbd>+<kbd>H</kbd>                     | <kbd>Cmd</kbd>+<kbd>Y</kbd>                    | Run history               |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>      | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>E</kbd>  | Open in external editor   |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd>                     | <kbd>Cmd</kbd>+<kbd>F</kbd>                    | Find                      |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd>                     | <kbd>Ctrl</kbd>+<kbd>G</kbd>                   | Go to line                |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd>                     | <kbd>Cmd</kbd>+<kbd>,</kbd>                    | Settings                  |
+
+The [user guide](docs/USER_GUIDE.md#shortcuts) has the full list.
+
+</details>
+
+## Roadmap
+
+Pytrine is young and under active development. Here's what's planned.
+Ideas and votes are welcome in
+[issues](https://github.com/edkirin/pytrine/issues).
+
+- [ ] **macOS and Windows releases.** The code is cross-platform, but only
+      Linux is built and tested in CI so far.
+- [ ] **Packaging:** Flatpak, AppImage, AUR and Homebrew.
+- [ ] **Assertion diffs:** side-by-side expected / actual view for failed
+      comparisons.
+- [ ] **Coverage:** run with `pytest-cov` and show covered lines in the
+      gutter.
+- [ ] **Flaky test detection** across runs in the history.
+- [ ] **Run configurations:** saved targets with their own arguments,
+      environment variables and markers (`-m`, `-k`).
+- [ ] **Remote interpreters:** run tests inside Docker containers or over
+      SSH.
+- [ ] **Export results** as JUnit XML or HTML reports.
+- [ ] **Follow the system's light / dark mode.**
+- [ ] **Other frameworks:** `unittest` projects without pytest.
+
+## Contributing
+
+Contributions of all sizes are welcome: bug reports, feature ideas, docs,
+themes and code.
+
+- 🐛 **Found a bug?** [Open an issue](https://github.com/edkirin/pytrine/issues/new)
+  with your OS, Python and pytest versions, and the steps to reproduce it.
+- 💡 **Have an idea?** Open an issue to discuss it, or pick an item from the
+  [roadmap](#roadmap).
+- 🎨 **Want an easy first PR?** Add a color theme. It's one small palette
+  spec in `crates/pytrine-app/src/theme/palettes.rs`.
+- 🔧 **Ready to code?** Read [CONTRIBUTING.md](CONTRIBUTING.md) for the
+  project layout, how to run the tests and how pull requests are merged.
+
+If Pytrine saves you time, a ⭐ on GitHub helps others find it.
+
+## Acknowledgements
+
+Pytrine is built on [GPUI](https://www.gpui.rs/) (the UI framework behind the
+[Zed](https://zed.dev/) editor), [gpui-kit](https://gpui-kit.com),
+[tree-sitter](https://tree-sitter.github.io/) and, of course,
+[pytest](https://pytest.org/).
+
+## How Pytrine is made
+
+Pytrine is a human–AI collaboration. Its code is written by
+[Claude](https://claude.ai), Anthropic's AI model, with a human closely
+involved at every step: setting the direction, reviewing each change,
+testing it on real projects and deciding what ships. If something isn't
+right, [let us know](https://github.com/edkirin/pytrine/issues).
+
+## License
+
+[MIT](Cargo.toml) © Eden Kirin

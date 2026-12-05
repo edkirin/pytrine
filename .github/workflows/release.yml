@@ -1,16 +1,18 @@
 name: Release
 
 # Flow: feature branches are merged into develop (no release); merging the
-# develop -> main pull request releases:
+# develop -> main pull request releases. Pull requests must pass the tests
+# before they can be merged (pr.yml and the rulesets); after the merge:
 #
-#   1. tests on main
-#   2. version bump (commit + tag, local)
+#   1. tests on main again (the merge result, before anything is published)
+#   2. version bump and CHANGELOG.md release section (commit + tag, local)
 #   3. Linux release build
 #   4. push main and the tag, publish the GitHub release
 #   5. merge main back into develop
 #
 # The version part to bump comes from the labels of the develop -> main PR:
-# `release:major`, `release:minor`, otherwise patch.
+# `release:major`, `release:minor`, otherwise patch. The release notes are
+# the CHANGELOG.md Unreleased section, which becomes the version's section.
 #
 # main and develop are protected by rulesets (.github/rulesets/) that only
 # deploy keys may bypass: the pushes go over SSH with the RELEASE_DEPLOY_KEY
@@ -40,7 +42,10 @@ jobs:
   release:
     name: Bump, build and push
     needs: tests
-    runs-on: ubuntu-24.04
+    # The binary needs the glibc it was built against or newer: build on the
+    # oldest supported runner so it also starts on older distributions
+    # (glibc 2.35: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and newer).
+    runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.bump.outputs.tag }}
     steps:
@@ -55,7 +60,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Bump version (commit and tag)
+      - name: Bump version and changelog (commit and tag)
         id: bump
         env:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -69,7 +74,9 @@ jobs:
           fi
           version="$(python3 .github/scripts/bump_version.py "$part")"
           tag="v$version"
-          git add Cargo.toml Cargo.lock
+          python3 .github/scripts/changelog.py release "$version" \
+            --notes "$RUNNER_TEMP/release-notes.md"
+          git add Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "Release $tag (#$PR_NUMBER) [skip ci]"
           git tag -a "$tag" -m "Release $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -90,7 +97,7 @@ jobs:
           mkdir -p "dist/$name"
           cp target/release/pytrine "dist/$name/"
           strip "dist/$name/pytrine"
-          cp README.md "dist/$name/"
+          cp README.md CHANGELOG.md "dist/$name/"
           cp assets/pytrine.desktop "dist/$name/"
           cp assets/icon.svg "dist/$name/pytrine.svg"
           mkdir -p "dist/$name/icons"
@@ -118,13 +125,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.bump.outputs.tag }}
           PART: ${{ steps.bump.outputs.part }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           gh release create "$TAG" dist/*.tar.gz dist/*.sha256 \
             --title "Pytrine $TAG" \
-            --notes "$PR_TITLE (#$PR_NUMBER)" \
-            --generate-notes \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             --verify-tag
           echo "Released $TAG ($PART bump)" >> "$GITHUB_STEP_SUMMARY"
 

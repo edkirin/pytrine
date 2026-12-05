@@ -165,14 +165,16 @@ pub fn probe(interpreter: &mut Interpreter) {
 /// Finds and probes all interpreters for a project. Blocking; run it off the
 /// UI thread. Interpreters that fail to run are dropped.
 pub fn detect(project_root: &Path) -> Vec<Interpreter> {
-    detect_with(project_root, None)
+    detect_with(project_root, &[])
 }
 
-/// Like [`detect`], with a configured interpreter (absolute or relative to
-/// the project) listed first when it exists and is not already found.
-pub fn detect_with(project_root: &Path, configured: Option<&Path>) -> Vec<Interpreter> {
+/// Like [`detect`], with configured interpreters (absolute or relative to
+/// the project) listed first, in order, when they exist and are not already
+/// found.
+pub fn detect_with(project_root: &Path, configured: &[PathBuf]) -> Vec<Interpreter> {
     let mut found = candidates(project_root);
-    if let Some(path) = configured {
+    let mut first = 0;
+    for path in configured {
         let path = project_root.join(path);
         let same = |i: &Interpreter| {
             i.path == path
@@ -190,7 +192,7 @@ pub fn detect_with(project_root: &Path, configured: Option<&Path>) -> Vec<Interp
                 .filter(|dir| is_venv(dir))
                 .map(Path::to_path_buf);
             found.insert(
-                0,
+                first,
                 Interpreter {
                     path,
                     kind: InterpreterKind::Configured,
@@ -201,6 +203,7 @@ pub fn detect_with(project_root: &Path, configured: Option<&Path>) -> Vec<Interp
                     uv_project: project_root.join("uv.lock").is_file(),
                 },
             );
+            first += 1;
         }
     }
     for interpreter in &mut found {

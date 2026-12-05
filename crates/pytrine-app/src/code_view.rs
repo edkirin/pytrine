@@ -91,10 +91,12 @@ impl CodeView {
     pub fn new(path: PathBuf, project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&project, |_, _, cx| cx.notify());
         let tests_panel = cx.new(|cx| FileTests::new(path.clone(), project.clone(), cx));
-        let tests_panel_events =
-            cx.subscribe(&tests_panel, |this, _, event: &FileTestsEvent, cx| match event {
+        let tests_panel_events = cx.subscribe(
+            &tests_panel,
+            |this, _, event: &FileTestsEvent, cx| match event {
                 FileTestsEvent::Reveal(line) => this.reveal_line(*line, cx),
-            });
+            },
+        );
         let mut this = Self {
             path,
             project,

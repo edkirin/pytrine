@@ -1,12 +1,16 @@
 mod about;
 mod assets;
+mod cli;
 mod code_view;
+mod desktop;
 mod explorer;
 mod external;
 mod file_icons;
 mod file_tests;
 mod fonts;
+mod headless;
 mod history_view;
+mod ipc;
 mod keymap;
 mod palette;
 mod project;
@@ -23,8 +27,6 @@ mod watcher;
 mod workspace;
 mod wrap;
 
-use std::path::PathBuf;
-
 use gpui_kit::*;
 use pytrine_core::{Session, Settings, WindowMode};
 
@@ -33,35 +35,45 @@ use crate::workspace::Workspace;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    // Usage: pytrine [PROJECT_DIR [FILE]] [--run TARGET]... | pytrine --version
-    let mut positional = Vec::new();
-    let mut runs = Vec::new();
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--version" || arg == "-V" {
+    let cli = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(cli::Command::Open(cli)) => cli,
+        Ok(cli::Command::Help) => {
+            print!("{}", cli::USAGE);
+            return;
+        }
+        Ok(cli::Command::InstallDesktop) => {
+            if let Err(err) = desktop::install() {
+                eprintln!("pytrine: {err:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Ok(cli::Command::Version) => {
             println!("{}", about::long_version());
             return;
-        } else if arg == "--run" {
-            match args.next() {
-                Some(target) => runs.push(target.to_string_lossy().into_owned()),
-                None => {
-                    eprintln!("pytrine: --run needs a target (path or pytest node id)");
-                    std::process::exit(2);
-                }
-            }
-        } else {
-            positional.push(PathBuf::from(arg));
         }
+        Err(err) => {
+            eprintln!("pytrine: {err}\nTry 'pytrine --help' for more information.");
+            std::process::exit(2);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let request = match cli::resolve(&cli, &cwd) {
+        Ok(request) => request,
+        Err(err) => {
+            eprintln!("pytrine: {err}");
+            std::process::exit(2);
+        }
+    };
+    if cli.headless {
+        std::process::exit(headless::run(&request));
     }
-    let mut positional = positional.into_iter();
-    let project: Option<PathBuf> = positional.next();
-    let file: Option<PathBuf> = positional.next();
-    if let Some(path) = &project
-        && !path.is_dir()
-    {
-        eprintln!("pytrine: not a directory: {}", path.display());
-        std::process::exit(2);
+    // A running Pytrine opens the project and starts the run.
+    if !cli.new_instance && ipc::send(&request) {
+        return;
     }
+    let requests = ipc::listen();
+
     let settings_table = Settings::load_global_table();
     let mut session = Session::load();
     if !Settings::resolve(&settings_table, None)
@@ -95,14 +107,32 @@ fn main() {
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                let view = cx.new(|cx| Workspace::new(project, file, runs, session, window, cx));
+                let view = cx.new(|cx| Workspace::new(request, session, window, cx));
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
                 view
             });
-            if let Err(err) = opened {
-                eprintln!("pytrine: cannot open window: {err:#}");
-                cx.quit();
+            match opened {
+                Ok((window, workspace)) => {
+                    if let Some(requests) = requests {
+                        cx.spawn(async move |cx| {
+                            while let Ok(request) = requests.recv().await {
+                                let shown = window.update(cx, |_, window, cx| {
+                                    workspace.update(cx, |w, cx| w.open_request(request, cx));
+                                    window.activate_window();
+                                });
+                                if shown.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                Err(err) => {
+                    eprintln!("pytrine: cannot open window: {err:#}");
+                    cx.quit();
+                }
             }
             cx.activate(true);
         });
