@@ -13,6 +13,9 @@ it as the GitHub release notes.
 
 ### Added
 
+- *Locate file* (Ctrl+L, or the new button in the project explorer's toolbar)
+  selects the file of the active preview, or of the selected test in a run
+  tab, in the project explorer, expanding its folders and scrolling to it.
 - Text inputs accept the IBM CUA clipboard shortcuts: Ctrl+Insert copies,
   Shift+Insert pastes and Shift+Delete cuts.
 
