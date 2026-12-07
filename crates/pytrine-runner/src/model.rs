@@ -4,8 +4,12 @@
 //! keeps aggregated counts and durations of the tests below it, updated
 //! incrementally as results stream in.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 
 use crate::protocol::{Event, Outcome, TestReport};
 
@@ -44,6 +48,122 @@ impl TestStatus {
     pub fn is_finished(self) -> bool {
         !matches!(self, TestStatus::NotRun | TestStatus::Running)
     }
+
+    /// Position when sorting by status: problems first, passed last.
+    fn sort_rank(self) -> u8 {
+        match self {
+            TestStatus::Failed => 0,
+            TestStatus::Error => 1,
+            TestStatus::XPassed => 2,
+            TestStatus::Running => 3,
+            TestStatus::NotRun => 4,
+            TestStatus::Skipped => 5,
+            TestStatus::XFailed => 6,
+            TestStatus::Passed => 7,
+        }
+    }
+}
+
+/// Which outcomes the result tree shows. Tests that have not finished (not
+/// run, running) are always shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusFilter {
+    pub passed: bool,
+    pub failed: bool,
+    pub error: bool,
+    pub skipped: bool,
+    pub xfailed: bool,
+    pub xpassed: bool,
+}
+
+impl Default for StatusFilter {
+    fn default() -> Self {
+        Self {
+            passed: true,
+            failed: true,
+            error: true,
+            skipped: true,
+            xfailed: true,
+            xpassed: true,
+        }
+    }
+}
+
+impl StatusFilter {
+    /// The outcomes that can be hidden, in menu order.
+    pub const STATUSES: [TestStatus; 6] = [
+        TestStatus::Passed,
+        TestStatus::Failed,
+        TestStatus::Error,
+        TestStatus::Skipped,
+        TestStatus::XFailed,
+        TestStatus::XPassed,
+    ];
+
+    fn flag(&mut self, status: TestStatus) -> Option<&mut bool> {
+        match status {
+            TestStatus::Passed => Some(&mut self.passed),
+            TestStatus::Failed => Some(&mut self.failed),
+            TestStatus::Error => Some(&mut self.error),
+            TestStatus::Skipped => Some(&mut self.skipped),
+            TestStatus::XFailed => Some(&mut self.xfailed),
+            TestStatus::XPassed => Some(&mut self.xpassed),
+            TestStatus::NotRun | TestStatus::Running => None,
+        }
+    }
+
+    /// Whether tests with this status are shown.
+    pub fn shows(&self, status: TestStatus) -> bool {
+        match status {
+            TestStatus::Passed => self.passed,
+            TestStatus::Failed => self.failed,
+            TestStatus::Error => self.error,
+            TestStatus::Skipped => self.skipped,
+            TestStatus::XFailed => self.xfailed,
+            TestStatus::XPassed => self.xpassed,
+            TestStatus::NotRun | TestStatus::Running => true,
+        }
+    }
+
+    /// Shows or hides tests with this status (unfinished ones stay shown).
+    pub fn set(&mut self, status: TestStatus, show: bool) {
+        if let Some(on) = self.flag(status) {
+            *on = show;
+        }
+    }
+
+    /// Whether every outcome is shown.
+    pub fn shows_all(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether a node is shown: a test by its status, a group when it holds
+    /// a shown test (or no tests at all, such as a failed module import).
+    pub fn shows_node(&self, node: &ResultNode) -> bool {
+        if node.is_leaf() {
+            return self.shows(node.status);
+        }
+        node.counts.total() == 0
+            || TestStatus::ALL
+                .iter()
+                .any(|&s| node.counts.get(s) > 0 && self.shows(s))
+    }
+}
+
+/// Order of siblings in the result tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeSort {
+    /// The order pytest collected the tests in.
+    #[default]
+    Natural,
+    /// By name, ignoring case.
+    Name,
+    /// Slowest first.
+    Duration,
+    /// Failures first, passed last.
+    Status,
 }
 
 impl From<Outcome> for TestStatus {
@@ -502,10 +622,39 @@ impl RunModel {
         }
     }
 
-    /// Visible rows (node index, depth) in tree order, skipping children of
-    /// collapsed nodes and nodes rejected by `filter`. The root is included.
+    /// Children of `ix` in the order `sort` shows them.
+    fn sorted_children(&self, ix: usize, sort: TreeSort) -> Cow<'_, [usize]> {
+        let children = &self.nodes[ix].children;
+        let compare: fn(&ResultNode, &ResultNode) -> Ordering = match sort {
+            TreeSort::Natural => return Cow::Borrowed(children),
+            TreeSort::Name => {
+                let mut sorted = children.clone();
+                // Lowercasing once per node, not per comparison.
+                sorted.sort_by_cached_key(|&c| {
+                    let name = &self.nodes[c].name;
+                    (name.to_lowercase(), name.clone())
+                });
+                return Cow::Owned(sorted);
+            }
+            TreeSort::Duration => |a, b| b.duration.total_cmp(&a.duration),
+            TreeSort::Status => |a, b| {
+                a.display_status()
+                    .sort_rank()
+                    .cmp(&b.display_status().sort_rank())
+            },
+        };
+        let mut sorted = children.clone();
+        // Stable, so ties keep the collection order.
+        sorted.sort_by(|&a, &b| compare(&self.nodes[a], &self.nodes[b]));
+        Cow::Owned(sorted)
+    }
+
+    /// Visible rows (node index, depth) in tree order with siblings ordered
+    /// by `sort`, skipping children of collapsed nodes and nodes rejected by
+    /// `filter`. The root is included.
     pub fn visible_rows(
         &self,
+        sort: TreeSort,
         is_collapsed: impl Fn(usize) -> bool,
         filter: impl Fn(usize, &ResultNode) -> bool,
     ) -> Vec<(usize, usize)> {
@@ -518,7 +667,8 @@ impl RunModel {
             }
             rows.push((ix, depth));
             if !is_collapsed(ix) {
-                stack.extend(node.children.iter().rev().map(|&c| (c, depth + 1)));
+                let children = self.sorted_children(ix, sort);
+                stack.extend(children.iter().rev().map(|&c| (c, depth + 1)));
             }
         }
         rows
@@ -550,18 +700,25 @@ impl RunModel {
         keep
     }
 
-    /// The failed leaf after (or before) `from` in tree order, wrapping
-    /// around; `from` itself is returned only if it is the sole failure.
-    pub fn next_failure(&self, from: usize, forward: bool) -> Option<usize> {
+    /// The failed leaf shown by `filter` after (or before) `from` in tree
+    /// order sorted by `sort`, wrapping around; `from` itself is returned
+    /// only if it is the sole failure.
+    pub fn next_failure(
+        &self,
+        from: usize,
+        forward: bool,
+        sort: TreeSort,
+        filter: &StatusFilter,
+    ) -> Option<usize> {
         let mut stack = vec![Self::ROOT];
         let mut order = Vec::with_capacity(self.nodes.len());
         while let Some(ix) = stack.pop() {
             order.push(ix);
-            stack.extend(self.nodes[ix].children.iter().rev());
+            stack.extend(self.sorted_children(ix, sort).iter().rev());
         }
         let is_failure = |ix: usize| {
             let node = &self.nodes[ix];
-            node.is_leaf() && node.status.is_failure()
+            node.is_leaf() && node.status.is_failure() && filter.shows(node.status)
         };
         let start = order.iter().position(|&ix| ix == from).unwrap_or(0);
         let n = order.len();
@@ -667,11 +824,110 @@ mod tests {
         m.apply(report(ids[1], Outcome::Passed, 0.1));
         m.apply(report(ids[2], Outcome::Failed, 0.1));
         let (f1, f3) = (m.find(ids[0]).unwrap(), m.find(ids[2]).unwrap());
-        assert_eq!(m.next_failure(RunModel::ROOT, true), Some(f1));
-        assert_eq!(m.next_failure(f1, true), Some(f3));
-        assert_eq!(m.next_failure(f3, true), Some(f1));
-        assert_eq!(m.next_failure(f1, false), Some(f3));
-        assert_eq!(m.next_failure(RunModel::ROOT, false), Some(f3));
+        let all = StatusFilter::default();
+        let next = |from, forward| m.next_failure(from, forward, TreeSort::Natural, &all);
+        assert_eq!(next(RunModel::ROOT, true), Some(f1));
+        assert_eq!(next(f1, true), Some(f3));
+        assert_eq!(next(f3, true), Some(f1));
+        assert_eq!(next(f1, false), Some(f3));
+        assert_eq!(next(RunModel::ROOT, false), Some(f3));
+        // By duration the slower module, b.py, comes first.
+        m.apply(report("t/b.py::test_4", Outcome::Passed, 5.0));
+        assert_eq!(
+            m.next_failure(RunModel::ROOT, true, TreeSort::Duration, &all),
+            Some(f3)
+        );
+    }
+
+    #[test]
+    fn next_failure_skips_hidden_failures() {
+        let mut m = RunModel::new();
+        let ids = ["t/a.py::test_1", "t/a.py::test_2"];
+        m.apply(collected(&ids));
+        m.apply(report(ids[0], Outcome::Failed, 0.1));
+        m.apply(report(ids[1], Outcome::Error, 0.1));
+        let mut filter = StatusFilter::default();
+        filter.set(TestStatus::Failed, false);
+        let errored = m.find(ids[1]).unwrap();
+        assert_eq!(
+            m.next_failure(RunModel::ROOT, true, TreeSort::Natural, &filter),
+            Some(errored)
+        );
+        filter.set(TestStatus::Error, false);
+        assert_eq!(
+            m.next_failure(RunModel::ROOT, true, TreeSort::Natural, &filter),
+            None
+        );
+    }
+
+    #[test]
+    fn status_filter_hides_tests_and_empty_groups() {
+        let mut m = RunModel::new();
+        let ids = [
+            "t/a.py::test_ok",
+            "t/a.py::test_bad",
+            "t/b.py::test_ok",
+            "t/c.py::test_todo",
+        ];
+        m.apply(collected(&ids));
+        m.apply(report(ids[0], Outcome::Passed, 0.1));
+        m.apply(report(ids[1], Outcome::Failed, 0.1));
+        m.apply(report(ids[2], Outcome::Skipped, 0.1));
+        let mut filter = StatusFilter::default();
+        assert!(filter.shows_all());
+        filter.set(TestStatus::Passed, false);
+        filter.set(TestStatus::Skipped, false);
+        filter.set(TestStatus::Running, false);
+        assert!(!filter.shows_all());
+        let rows = m.visible_rows(TreeSort::Natural, |_| false, |_, n| filter.shows_node(n));
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|&(ix, _)| m.node(ix).name.as_str())
+            .collect();
+        // b.py only has a skipped test; c.py's test has not run yet.
+        assert_eq!(
+            names,
+            ["Test Results", "t", "a", "test_bad", "c", "test_todo"]
+        );
+    }
+
+    #[test]
+    fn sorts_siblings() {
+        let mut m = RunModel::new();
+        let ids = [
+            "t/test_b.py::test_fast",
+            "t/test_b.py::Test_slow",
+            "t/test_b.py::test_broken",
+            "t/test_b.py::test_skip",
+        ];
+        m.apply(collected(&ids));
+        m.apply(report(ids[0], Outcome::Passed, 0.1));
+        m.apply(report(ids[1], Outcome::Passed, 3.0));
+        m.apply(report(ids[2], Outcome::Failed, 0.5));
+        m.apply(report(ids[3], Outcome::Skipped, 0.0));
+        let tests = |sort| -> Vec<String> {
+            m.visible_rows(sort, |_| false, |_, _| true)
+                .iter()
+                .filter(|&&(ix, _)| m.node(ix).is_leaf())
+                .map(|&(ix, _)| m.node(ix).name.clone())
+                .collect()
+        };
+        assert_eq!(
+            tests(TreeSort::Natural),
+            ["test_fast", "Test_slow", "test_broken", "test_skip"]
+        );
+        assert_eq!(
+            tests(TreeSort::Name),
+            ["test_broken", "test_fast", "test_skip", "Test_slow"]
+        );
+        assert_eq!(
+            tests(TreeSort::Duration),
+            ["Test_slow", "test_broken", "test_fast", "test_skip"]
+        );
+        assert_eq!(
+            tests(TreeSort::Status),
+            ["test_broken", "test_skip", "test_fast", "Test_slow"]
+        );
     }
 
     #[test]
@@ -737,10 +993,16 @@ mod tests {
     fn visible_rows_respect_collapse() {
         let mut m = RunModel::new();
         m.apply(collected(&["a/test_x.py::test_1", "a/test_x.py::test_2"]));
-        assert_eq!(m.visible_rows(|_| false, |_, _| true).len(), 5);
+        let natural = TreeSort::Natural;
+        assert_eq!(m.visible_rows(natural, |_| false, |_, _| true).len(), 5);
         let module = m.find("a/test_x.py").unwrap();
-        assert_eq!(m.visible_rows(|ix| ix == module, |_, _| true).len(), 3);
-        let only_failed = m.visible_rows(|_| false, |_, n| n.display_status().is_failure());
+        assert_eq!(
+            m.visible_rows(natural, |ix| ix == module, |_, _| true)
+                .len(),
+            3
+        );
+        let only_failed =
+            m.visible_rows(natural, |_| false, |_, n| n.display_status().is_failure());
         assert_eq!(only_failed.len(), 1);
     }
 

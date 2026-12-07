@@ -13,8 +13,8 @@ pub use ansi::{AnsiColor, AnsiStyle, OutputBuffer, StyledLine};
 pub use history::{Comparison, History, RunRecord, RunSummary, compare};
 pub use links::{SourceLink, find_links};
 pub use model::{
-    Counts, LeafResult, NodeKind, ResultNode, RunModel, RunState, TestStatus, format_duration,
-    format_duration_short,
+    Counts, LeafResult, NodeKind, ResultNode, RunModel, RunState, StatusFilter, TestStatus,
+    TreeSort, format_duration, format_duration_short,
 };
 pub use process::{RunHandle, RunMessage, RunRequest, start, start_command};
 pub use protocol::{Event, Outcome, TestReport};
