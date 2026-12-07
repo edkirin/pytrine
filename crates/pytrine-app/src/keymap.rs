@@ -8,9 +8,17 @@
 
 use std::collections::BTreeMap;
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 
 use crate::text_selection::{CopySelection, SelectAllText, TEXT_CONTEXT};
+
+/// Key context of gpui-kit's text inputs (`InputState`).
+const INPUT_CONTEXT: &str = "Input";
+
+/// Key context of the project explorer's tree (not its filter bar), where
+/// `/` opens the filter.
+pub const PROJECT_TREE_CONTEXT: &str = "ProjectTree";
 
 actions!(
     pytrine,
@@ -36,6 +44,8 @@ actions!(
         GoToLine,
         ToggleSoftWrap,
         ToggleFileTests,
+        LocateFile,
+        FilterExplorer,
         About,
     ]
 );
@@ -159,6 +169,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         "alt-t",
         ToggleFileTests
     ),
+    spec!(
+        "locate_file",
+        "Locate file in project explorer",
+        "ctrl-l",
+        "cmd-l",
+        LocateFile
+    ),
+    spec!(
+        "filter_explorer",
+        "Filter project explorer",
+        "",
+        "",
+        FilterExplorer
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",
@@ -248,6 +272,20 @@ pub fn init(overrides: &BTreeMap<String, String>, cx: &mut App) {
             Some(TEXT_CONTEXT),
         ),
     ]);
+    // "/" filters the explorer only while its tree has the focus, so it is
+    // still typed everywhere else.
+    cx.bind_keys([KeyBinding::new(
+        "/",
+        FilterExplorer,
+        Some(PROJECT_TREE_CONTEXT),
+    )]);
+    // IBM CUA clipboard keys in every text input. Bound after gpui-kit's own
+    // input bindings so Shift+Delete cuts instead of deleting.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-insert", input::Copy, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-insert", input::Paste, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-delete", input::Cut, Some(INPUT_CONTEXT)),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
@@ -259,6 +297,21 @@ pub fn update(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, cx
             bind(before, Box::new(NoAction), cx);
             bind(after, (spec.build)(), cx);
         }
+    }
+}
+
+/// Tooltip text for `label` with the effective shortcut of the action `id`
+/// appended (`Locate file (Ctrl+L)`), or just `label` when it is unbound.
+pub fn tooltip(label: &str, id: &str, overrides: &BTreeMap<String, String>) -> String {
+    let keys = ACTIONS
+        .iter()
+        .find(|spec| spec.id == id)
+        .map(|spec| spec.keys(overrides))
+        .unwrap_or_default();
+    if keys.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} ({})", display(keys))
     }
 }
 
@@ -299,4 +352,35 @@ pub fn display(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIONS, BTreeMap, display, tooltip};
+
+    #[test]
+    fn tooltip_appends_effective_shortcut() {
+        let mut overrides = BTreeMap::new();
+        let default = display(
+            ACTIONS
+                .iter()
+                .find(|s| s.id == "locate_file")
+                .unwrap()
+                .default_keys(),
+        );
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            format!("Locate file ({default})")
+        );
+        overrides.insert("locate_file".into(), "alt-f1".into());
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            "Locate file (Alt+F1)"
+        );
+        overrides.insert("locate_file".into(), String::new());
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            "Locate file"
+        );
+    }
 }

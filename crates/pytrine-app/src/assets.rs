@@ -48,6 +48,8 @@ gpui_kit::assets::icon_assets!(
         ScrollText,
         PanelLeftClose,
         ListFilter,
+        Locate,
+        ArrowDownWideNarrow,
     ]
 );
 

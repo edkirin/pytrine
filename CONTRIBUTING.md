@@ -104,7 +104,12 @@ GitHub Actions (`.github/`). Feature branches are merged into `develop`
   Unreleased in `CHANGELOG.md` (skipped with the `no-changelog` label; the
   `develop` → `main` PR must have entries to release). The rulesets require
   both checks (`tests / Clippy and tests`, `Changelog`) to pass before the PR
-  can be merged. Merging into `develop` does nothing more.
+  can be merged.
+- **Push to `develop` or `main`** (`branch.yml`, e.g. a merged PR): the same
+  tests on the branch. Only these runs save the cargo cache
+  (`Swatinem/rust-cache` in `.github/actions/setup-rust`); pull request runs
+  restore the cache of their base branch but don't save one, since a cache
+  saved by a PR is visible only to that PR.
 - **`develop` → `main` PR merged** (`release.yml`):
   1. the same tests on `main`;
   2. bumps the workspace version in `Cargo.toml` / `Cargo.lock` (patch; label

@@ -30,6 +30,11 @@ pytrine /path/to/project --run tests/  # ...and start a run
 than once. See [Command line and editors](#command-line-and-editors) for all
 options. `pytrine --version` prints the version.
 
+Clicking a file in the explorer shows it in a preview tab (its title in
+italics) that the next clicked file replaces, so browsing does not pile up
+tabs. Double-click the file, or press Enter on it, to open it in a tab of its
+own; double-clicking the preview tab's title keeps it open too.
+
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
 in the preview gutter (module, class, test), or with `--run`. A test file preview
 has a *Tests* panel on its left listing the file's classes and test functions
@@ -149,6 +154,8 @@ instead.
 | Ctrl+F                   | Cmd+F          | Find in preview / output    |
 | F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
 | Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
+| Ctrl+L                   | Cmd+L          | Locate file in explorer     |
+| /                        | /              | Filter explorer (explorer focused) |
 | Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
 | Alt+T                    | Option+T       | Toggle tests panel (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
@@ -156,6 +163,12 @@ instead.
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
 | Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected text          |
 | Ctrl+A                   | Cmd+A          | Select all (output, preview) |
+| Shift+Insert             | Shift+Insert   | Paste (text inputs)         |
+| Shift+Delete             | Shift+Delete   | Cut (text inputs)           |
+
+Text inputs (find, filter and search fields) also take the
+IBM CUA clipboard keys: Ctrl+Insert copies, Shift+Insert pastes and
+Shift+Delete cuts, next to the usual Ctrl+C / Ctrl+V / Ctrl+X.
 
 *Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
 default shortcut; all actions are in the command palette. Shortcuts can be
@@ -182,6 +195,17 @@ A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
 `line` or `line:column`. The filter above the result tree shows tests whose
 name matches (with their parents and everything below a matching group), and
 the arrow buttons in the run toolbar jump to the previous / next failed test.
+
+The run toolbar's *Passed* button hides or shows passed tests, and its
+*Filter* menu does the same for each outcome (passed, failed, errors,
+skipped, xfail, xpass), with the number of tests of each; *Show all* brings
+everything back. Tests that have not run yet are always shown, a group is
+shown while it holds a shown test, and *Previous / Next failure* skip hidden
+failures. The *Sort* menu orders the tests and groups of each level by name,
+by duration (slowest first, groups by their total) or by status (failures and
+errors first, then unexpected passes, running, not run, skipped, xfailed and
+passed), or keeps the collection order (the default). The button of a menu
+is highlighted while it changes the tree.
 The run toolbar buttons have text labels; *Show labels* in the toolbar's
 right-click menu (or Settings → Appearance → Toolbar labels) switches to icons
 only.
@@ -208,7 +232,7 @@ item in the explorer, the open tabs in order and the active one, the explorer
 width, the width of the result tree (run tabs) and of the run list (history), an interpreter picked by hand in the status bar, and the xdist worker
 count. Run tabs come back with their result tree (every test report, captured
 output included), the process output, and the tree's collapsed nodes,
-selection, name filter, *show passed* and watch mode. They are written to
+selection, name filter, outcome filter, sort order and watch mode. They are written to
 `~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
 project is closed; a run still going at that moment is restored as
 interrupted. The history tab is not restored.
@@ -220,7 +244,34 @@ session* turned off in the settings, the session is not restored.
 The command palette (Ctrl+Shift+P, or the search button in the header) lists
 every action with its shortcut. Quick open (Ctrl+P) fuzzy-searches the
 project's files and tests (`test_name`, `Class::test`, `tests/x.py`) and opens
-the file at the chosen test.
+the file at the chosen test. Test files and tests are listed before the other
+files, best match first within each group. Page Up / Page Down move the
+selection by a page, Ctrl+Page Up / Ctrl+Page Down to the first or last
+result.
+
+*Locate file* (Ctrl+L, or the target button in the explorer's toolbar) selects
+the active preview's file in the explorer, expanding its folders and scrolling
+it into view. In a run tab it locates the file of the selected test. Files the
+explorer hides (ignored, or filtered out by *Only files with tests*) cannot be
+located.
+
+The explorer's toolbar also has *Expand tests* (the flask button), *Expand
+all* and *Collapse all*. *Expand tests* expands exactly the folders that hold
+tests, collapses every other folder and selects the project's tests folder:
+the first `testpaths` entry from the pytest configuration that holds tests,
+else a top-level `tests` or `test` folder, else the only top-level folder with
+tests. *Collapse all* moves a selection inside a folder to its top-level
+folder.
+
+To filter the explorer, press `/` while it has the focus (or click the filter
+button in its toolbar, or run *Filter project explorer* from the command
+palette) and type. The tree then shows only the files whose name contains the
+text, with all their folders open; a query with a `/` (`unit/test_`) is
+matched against the path from the project root instead. Matching is smart
+case: all lowercase ignores case, an uppercase letter makes it case
+sensitive. Enter selects the first match and moves to the tree. Escape, in the
+filter or in the tree, closes the filter and shows the whole tree again, with
+your folders as they were and the selected file revealed.
 
 ## Watch mode
 

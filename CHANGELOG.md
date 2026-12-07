@@ -11,6 +11,43 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+### Added
+
+- *Locate file* (Ctrl+L, or the new button in the project explorer's toolbar)
+  selects the file of the active preview, or of the selected test in a run
+  tab, in the project explorer, expanding its folders and scrolling to it.
+- The project explorer's toolbar has *Expand all*, *Collapse all* and
+  *Expand tests* buttons. *Expand tests* opens just the folders that hold
+  tests, collapses the rest and selects the tests folder (the first
+  `testpaths` entry, else a top-level `tests` or `test` folder).
+- Filter the project explorer: press `/` in the explorer (or use the filter
+  button or the command palette) and type to show only the files whose name
+  contains the text (or whose path does, when it has a `/`), with their
+  folders opened. Escape closes the filter and restores the whole tree.
+- Text inputs accept the IBM CUA clipboard shortcuts: Ctrl+Insert copies,
+  Shift+Insert pastes and Shift+Delete cuts.
+- Page Up / Page Down move the selection in quick open (Ctrl+P) by a page,
+  Ctrl+Page Up / Ctrl+Page Down to the first or last result.
+- Filter the result tree by outcome: the *Filter* menu in the run toolbar
+  shows or hides passed, failed, errored, skipped, xfailed and xpassed tests,
+  with the count of each. Tests not run yet stay visible, and *Previous / Next
+  failure* skip the failures that are hidden.
+- Sort the result tree: the *Sort* menu in the run toolbar orders tests and
+  groups by name, by duration (slowest first) or by status (failures first),
+  or keeps pytest's collection order. Filter and sort are kept with the run
+  tab when Pytrine restarts.
+
+### Changed
+
+- Quick open (Ctrl+P) lists test files and tests before the other project
+  files, so a test file no longer hides behind a better-scoring source file.
+- Clicking a file in the project explorer shows it in a preview tab (title in
+  italics) that the next clicked file replaces, instead of opening a new tab
+  for every file. Double-click the file or press Enter on it to open it in a
+  tab of its own; double-clicking the preview tab keeps it too.
+- The *Passed* button in the run toolbar hides only passed tests; xfailed
+  tests have their own entry in the new *Filter* menu.
+
 ## [1.0.0] - 2026-12-05
 
 ### Changed

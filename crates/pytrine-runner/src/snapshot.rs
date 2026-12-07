@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::history::{Comparison, project_key};
-use crate::model::{RunModel, RunState};
+use crate::model::{RunModel, RunState, StatusFilter, TestStatus, TreeSort};
 use crate::protocol::{CollectedItem, Event, TestReport};
 
 /// The result tree as the events that rebuild it.
@@ -102,7 +102,13 @@ impl ModelSnapshot {
 pub struct TreeUiState {
     pub collapsed: Vec<String>,
     pub selected: Option<String>,
+    /// Read from tabs saved before [`Self::status_filter`] existed, when
+    /// "show passed" hid passed and xfailed tests.
+    #[serde(skip_serializing)]
     pub show_passed: bool,
+    /// Outcomes shown in the tree; `None` in tabs saved before it existed.
+    pub status_filter: Option<StatusFilter>,
+    pub sort: TreeSort,
     pub filter: String,
     pub watch: bool,
 }
@@ -113,9 +119,23 @@ impl Default for TreeUiState {
             collapsed: Vec::new(),
             selected: None,
             show_passed: true,
+            status_filter: None,
+            sort: TreeSort::Natural,
             filter: String::new(),
             watch: false,
         }
+    }
+}
+
+impl TreeUiState {
+    /// The outcomes to show, from the filter or the older "show passed".
+    pub fn status_filter(&self) -> StatusFilter {
+        self.status_filter.unwrap_or_else(|| {
+            let mut filter = StatusFilter::default();
+            filter.set(TestStatus::Passed, self.show_passed);
+            filter.set(TestStatus::XFailed, self.show_passed);
+            filter
+        })
     }
 }
 
@@ -292,6 +312,11 @@ mod tests {
             ui: TreeUiState {
                 collapsed: vec!["t/a.py".into()],
                 selected: Some("t/a.py::test_1".into()),
+                status_filter: Some(StatusFilter {
+                    skipped: false,
+                    ..Default::default()
+                }),
+                sort: TreeSort::Duration,
                 ..Default::default()
             },
         };
@@ -301,5 +326,24 @@ mod tests {
         store.retain(&["a".to_string()]);
         assert!(store.load("a").is_ok());
         assert!(store.load("b").is_err());
+    }
+
+    #[test]
+    fn old_show_passed_becomes_status_filter() {
+        let ui: TreeUiState = serde_json::from_str(r#"{"show_passed": false}"#).unwrap();
+        let filter = ui.status_filter();
+        assert!(!filter.shows(TestStatus::Passed));
+        assert!(!filter.shows(TestStatus::XFailed));
+        assert!(filter.shows(TestStatus::Failed));
+        assert_eq!(ui.sort, TreeSort::Natural);
+
+        let ui = TreeUiState {
+            show_passed: false,
+            status_filter: Some(StatusFilter::default()),
+            ..Default::default()
+        };
+        assert!(ui.status_filter().shows_all());
+        let json = serde_json::to_string(&ui).unwrap();
+        assert!(!json.contains("show_passed"));
     }
 }

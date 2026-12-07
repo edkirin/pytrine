@@ -47,8 +47,9 @@ Results stream into a tree grouped by folder, module and class while pytest
 is still running. Pick a failed test to see its traceback, captured output
 and crash location. File references in tracebacks are links: click one to
 open the file at that line. Jump between failures with *Previous / Next
-failure*, filter the tree by name, and run everything again, only the
-failures, or stop the run, all from the keyboard.
+failure*, filter the tree by name or outcome, sort it by name, duration or
+status, and run everything again, only the failures, or stop the run, all
+from the keyboard.
 
 ### Tests next to the source
 
