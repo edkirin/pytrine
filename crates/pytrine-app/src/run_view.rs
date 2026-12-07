@@ -19,8 +19,8 @@ use gpui_kit::*;
 use pytrine_core::{NotifyWhen, WatchMode, text_search};
 use pytrine_runner::{
     Comparison, History, ModelSnapshot, NodeKind, OutputBuffer, ResultNode, RunHandle, RunMessage,
-    RunModel, RunRecord, RunRequest, RunState, RunTabSnapshot, StyledLine, TestStatus, TreeUiState,
-    Workers, compare, find_links, format_duration,
+    RunModel, RunRecord, RunRequest, RunState, RunTabSnapshot, StatusFilter, StyledLine,
+    TestStatus, TreeSort, TreeUiState, Workers, compare, find_links, format_duration,
 };
 
 use crate::assets::ExtraIcon;
@@ -67,7 +67,10 @@ pub struct RunView {
     started: Instant,
     collapsed: HashSet<usize>,
     selected: usize,
-    show_passed: bool,
+    /// Outcomes shown in the result tree.
+    status_filter: StatusFilter,
+    /// Order of siblings in the result tree.
+    sort: TreeSort,
     rows: Vec<(usize, usize)>,
     rows_dirty: bool,
     tree_scroll: UniformListScrollHandle,
@@ -162,7 +165,8 @@ impl RunView {
             started: Instant::now(),
             collapsed: HashSet::new(),
             selected: RunModel::ROOT,
-            show_passed: true,
+            status_filter: StatusFilter::default(),
+            sort: TreeSort::Natural,
             rows: Vec::new(),
             rows_dirty: true,
             tree_scroll: UniformListScrollHandle::new(),
@@ -244,7 +248,9 @@ impl RunView {
             ui: TreeUiState {
                 collapsed,
                 selected: (self.selected != RunModel::ROOT).then(|| nodeid(self.selected)),
-                show_passed: self.show_passed,
+                show_passed: self.status_filter.passed,
+                status_filter: Some(self.status_filter),
+                sort: self.sort,
                 filter: self.tree_query.clone(),
                 watch: self.watch,
             },
@@ -281,7 +287,8 @@ impl RunView {
         if let Some(ix) = ui.selected.as_deref().and_then(|id| this.model.find(id)) {
             this.selected = ix;
         }
-        this.show_passed = ui.show_passed;
+        this.status_filter = ui.status_filter();
+        this.sort = ui.sort;
         this.tree_query = ui.filter;
         this.watch = ui.watch;
         this.rows_dirty = true;
@@ -788,7 +795,10 @@ impl RunView {
     /// Selects the next (or previous) failed test, expanding its parents
     /// and scrolling the tree to it.
     fn select_failure(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(ix) = self.model.next_failure(self.selected, forward) else {
+        let Some(ix) =
+            self.model
+                .next_failure(self.selected, forward, self.sort, &self.status_filter)
+        else {
             return;
         };
         let mut parent = self.model.node(ix).parent;
@@ -977,7 +987,7 @@ impl RunView {
         if !self.rows_dirty {
             return;
         }
-        let show_passed = self.show_passed;
+        let status_filter = self.status_filter;
         // A name filter shows every match expanded.
         let keep = (!self.tree_query.is_empty()).then(|| {
             let query = &self.tree_query;
@@ -985,15 +995,9 @@ impl RunView {
                 .filter_matches(|node| text_search::contains(&node.name, query))
         });
         self.rows = self.model.visible_rows(
+            self.sort,
             |ix| keep.is_none() && self.collapsed.contains(&ix),
-            |ix, node| {
-                keep.as_ref().is_none_or(|k| k[ix])
-                    && (show_passed
-                        || !matches!(
-                            node.display_status(),
-                            TestStatus::Passed | TestStatus::XFailed
-                        ))
-            },
+            |ix, node| keep.as_ref().is_none_or(|k| k[ix]) && status_filter.shows_node(node),
         );
         self.rows_dirty = false;
     }
@@ -1658,15 +1662,16 @@ impl RunView {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Check).text_color(colors.status_passed))
-                    .selected(self.show_passed)
+                    .selected(self.status_filter.passed)
                     .when_some(label("Passed"), |b, l| b.label(l))
                     .tooltip("Show passed tests")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_passed = !this.show_passed;
-                        this.rows_dirty = true;
-                        cx.notify();
+                        let show = !this.status_filter.passed;
+                        this.set_status_shown(TestStatus::Passed, show, cx);
                     })),
             )
+            .child(self.render_status_filter(cx))
+            .child(self.render_sort(cx))
             .child(sep())
             .child(
                 Button::new("prev-failure")
@@ -1728,6 +1733,111 @@ impl RunView {
                             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                         }),
                 )
+            })
+    }
+
+    /// Shows or hides tests with `status` in the result tree.
+    fn set_status_shown(&mut self, status: TestStatus, show: bool, cx: &mut Context<Self>) {
+        self.status_filter.set(status, show);
+        self.rows_dirty = true;
+        cx.notify();
+    }
+
+    /// Orders the result tree's siblings by `sort`.
+    fn set_sort(&mut self, sort: TreeSort, cx: &mut Context<Self>) {
+        self.sort = sort;
+        self.rows_dirty = true;
+        cx.notify();
+    }
+
+    /// Menu choosing which outcomes the result tree shows, with counts.
+    fn render_status_filter(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = cx.app_theme().colors;
+        let filtered = !self.status_filter.shows_all();
+        let label = AppSettings::get(cx)
+            .appearance
+            .toolbar_labels
+            .then_some("Filter");
+        let filter = self.status_filter;
+        let counts = self.model.counts();
+        let view = cx.entity().downgrade();
+        Button::new("status-filter")
+            .ghost()
+            .small()
+            .icon(Icon::new(ExtraIcon::ListFilter).text_color(if filtered {
+                colors.accent
+            } else {
+                colors.text_muted
+            }))
+            .selected(filtered)
+            .when_some(label, |b, l| b.label(l))
+            .tooltip("Show tests by outcome")
+            .dropdown_menu(move |mut menu, _, _| {
+                for status in StatusFilter::STATUSES {
+                    let shown = filter.shows(status);
+                    let view = view.clone();
+                    let text = format!("{} ({})", status_menu_label(status), counts.get(status));
+                    menu = menu.item(PopupMenuItem::new(text).checked(shown).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| this.set_status_shown(status, !shown, cx))
+                                .ok();
+                        },
+                    ));
+                }
+                let view = view.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Show all")
+                        .disabled(filter.shows_all())
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.status_filter = StatusFilter::default();
+                                this.rows_dirty = true;
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                )
+            })
+    }
+
+    /// Menu choosing the order of the result tree.
+    fn render_sort(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = cx.app_theme().colors;
+        let sorted = self.sort != TreeSort::Natural;
+        let label = AppSettings::get(cx)
+            .appearance
+            .toolbar_labels
+            .then_some("Sort");
+        let current = self.sort;
+        let view = cx.entity().downgrade();
+        Button::new("tree-sort")
+            .ghost()
+            .small()
+            .icon(
+                Icon::new(ExtraIcon::ArrowDownWideNarrow).text_color(if sorted {
+                    colors.accent
+                } else {
+                    colors.text_muted
+                }),
+            )
+            .selected(sorted)
+            .when_some(label, |b, l| b.label(l))
+            .tooltip("Sort the result tree")
+            .dropdown_menu(move |mut menu, _, _| {
+                for (sort, text) in [
+                    (TreeSort::Natural, "Collection order"),
+                    (TreeSort::Name, "Name"),
+                    (TreeSort::Duration, "Duration (slowest first)"),
+                    (TreeSort::Status, "Status (failures first)"),
+                ] {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(text).checked(sort == current).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| this.set_sort(sort, cx)).ok();
+                        },
+                    ));
+                }
+                menu
             })
     }
 
@@ -2233,6 +2343,19 @@ impl Render for RunView {
 }
 
 /// Milliseconds since the Unix epoch.
+/// Name of an outcome in the status filter menu.
+fn status_menu_label(status: TestStatus) -> &'static str {
+    match status {
+        TestStatus::Passed => "Passed",
+        TestStatus::Failed => "Failed",
+        TestStatus::Error => "Errors",
+        TestStatus::Skipped => "Skipped",
+        TestStatus::XFailed => "Expected failures (xfail)",
+        TestStatus::XPassed => "Unexpected passes (xpass)",
+        TestStatus::NotRun | TestStatus::Running => "",
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -195,6 +195,17 @@ A query with an uppercase letter is case sensitive. Go to line (Ctrl+G) takes
 `line` or `line:column`. The filter above the result tree shows tests whose
 name matches (with their parents and everything below a matching group), and
 the arrow buttons in the run toolbar jump to the previous / next failed test.
+
+The run toolbar's *Passed* button hides or shows passed tests, and its
+*Filter* menu does the same for each outcome (passed, failed, errors,
+skipped, xfail, xpass), with the number of tests of each; *Show all* brings
+everything back. Tests that have not run yet are always shown, a group is
+shown while it holds a shown test, and *Previous / Next failure* skip hidden
+failures. The *Sort* menu orders the tests and groups of each level by name,
+by duration (slowest first, groups by their total) or by status (failures and
+errors first, then unexpected passes, running, not run, skipped, xfailed and
+passed), or keeps the collection order (the default). The button of a menu
+is highlighted while it changes the tree.
 The run toolbar buttons have text labels; *Show labels* in the toolbar's
 right-click menu (or Settings → Appearance → Toolbar labels) switches to icons
 only.
@@ -221,7 +232,7 @@ item in the explorer, the open tabs in order and the active one, the explorer
 width, the width of the result tree (run tabs) and of the run list (history), an interpreter picked by hand in the status bar, and the xdist worker
 count. Run tabs come back with their result tree (every test report, captured
 output included), the process output, and the tree's collapsed nodes,
-selection, name filter, *show passed* and watch mode. They are written to
+selection, name filter, outcome filter, sort order and watch mode. They are written to
 `~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
 project is closed; a run still going at that moment is restored as
 interrupted. The history tab is not restored.
