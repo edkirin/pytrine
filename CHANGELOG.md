@@ -11,6 +11,11 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+### Added
+
+- Text inputs accept the IBM CUA clipboard shortcuts: Ctrl+Insert copies,
+  Shift+Insert pastes and Shift+Delete cuts.
+
 ## [1.0.0] - 2026-12-05
 
 ### Changed
