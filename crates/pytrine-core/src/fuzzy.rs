@@ -108,19 +108,29 @@ pub fn fuzzy_filter<'a>(
     candidates: impl IntoIterator<Item = &'a str>,
     limit: usize,
 ) -> Vec<(usize, FuzzyMatch)> {
-    let mut out: Vec<(usize, FuzzyMatch, usize)> = candidates
+    fuzzy_filter_tiered(query, candidates.into_iter().map(|c| (c, 0)), limit)
+}
+
+/// Like [`fuzzy_filter`], for `(candidate, tier)` pairs: every match of a
+/// lower tier comes before any match of a higher one, whatever the scores.
+pub fn fuzzy_filter_tiered<'a>(
+    query: &str,
+    candidates: impl IntoIterator<Item = (&'a str, u8)>,
+    limit: usize,
+) -> Vec<(usize, FuzzyMatch)> {
+    let mut out: Vec<(usize, FuzzyMatch, usize, u8)> = candidates
         .into_iter()
         .enumerate()
-        .filter_map(|(i, c)| fuzzy_match(query, c).map(|m| (i, m, c.len())))
+        .filter_map(|(i, (c, tier))| fuzzy_match(query, c).map(|m| (i, m, c.len(), tier)))
         .collect();
     out.sort_by(|a, b| {
-        b.1.score
-            .cmp(&a.1.score)
+        a.3.cmp(&b.3)
+            .then(b.1.score.cmp(&a.1.score))
             .then(a.2.cmp(&b.2))
             .then(a.0.cmp(&b.0))
     });
     out.truncate(limit);
-    out.into_iter().map(|(i, m, _)| (i, m)).collect()
+    out.into_iter().map(|(i, m, _, _)| (i, m)).collect()
 }
 
 #[cfg(test)]
@@ -152,6 +162,17 @@ mod tests {
         assert_eq!(ranked[0].0, 1);
         let ranked = fuzzy_filter("items", candidates, 10);
         assert_eq!(ranked[0].0, 2);
+    }
+
+    #[test]
+    fn lower_tiers_come_first_whatever_the_score() {
+        let candidates = [("src/misc.py", 1), ("tests/test_x_misc_y.py", 0)];
+        let ranked = fuzzy_filter_tiered("misc", candidates, 10);
+        assert_eq!(ranked.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 0]);
+        // Within a tier the score decides.
+        let candidates = [("tests/test_x_misc_y.py", 0), ("tests/misc.py", 0)];
+        let ranked = fuzzy_filter_tiered("misc", candidates, 10);
+        assert_eq!(ranked[0].0, 1);
     }
 
     #[test]

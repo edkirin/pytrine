@@ -26,9 +26,13 @@ it as the GitHub release notes.
   folders opened. Escape closes the filter and restores the whole tree.
 - Text inputs accept the IBM CUA clipboard shortcuts: Ctrl+Insert copies,
   Shift+Insert pastes and Shift+Delete cuts.
+- Page Up / Page Down move the selection in quick open (Ctrl+P) by a page,
+  Ctrl+Page Up / Ctrl+Page Down to the first or last result.
 
 ### Changed
 
+- Quick open (Ctrl+P) lists test files and tests before the other project
+  files, so a test file no longer hides behind a better-scoring source file.
 - Clicking a file in the project explorer shows it in a preview tab (title in
   italics) that the next clicked file replaces, instead of opening a new tab
   for every file. Double-click the file or press Enter on it to open it in a

@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Icon, WindowExt as _,
+    Icon, IndexPath, WindowExt as _,
     command::{Command, CommandItem, CommandState},
 };
 use gpui_kit::*;
-use pytrine_core::fuzzy::fuzzy_filter;
+use pytrine_core::fuzzy::fuzzy_filter_tiered;
 
 use crate::assets::ExtraIcon;
 use crate::keymap::{ACTIONS, display};
@@ -22,6 +22,24 @@ use crate::settings_store::AppSettings;
 use crate::theme::ActiveTheme as _;
 
 const MAX_RESULTS: usize = 100;
+
+/// Rows Page Up / Page Down move the quick open selection by.
+const PAGE_ROWS: usize = 10;
+
+/// Row to select in a list of `len` rows after the paging key `key`
+/// (`pageup` / `pagedown`) from `current`: a page up or down, or with `ctrl`
+/// the first or last row. Stops at the ends instead of wrapping.
+fn page_target(current: Option<usize>, len: usize, key: &str, ctrl: bool) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let current = current.unwrap_or(0);
+    match (key, ctrl) {
+        ("pageup", true) => Some(0),
+        ("pagedown", true) => Some(last),
+        ("pageup", false) => Some(current.saturating_sub(PAGE_ROWS)),
+        ("pagedown", false) => Some((current + PAGE_ROWS).min(last)),
+        _ => None,
+    }
+}
 
 fn shortcut_hint(text: String, cx: &App) -> AnyElement {
     let colors = cx.app_theme().colors;
@@ -112,6 +130,13 @@ struct Candidate {
     has_tests: bool,
 }
 
+impl Candidate {
+    /// Ranking group: test files and their tests (0) before other files (1).
+    fn tier(&self) -> u8 {
+        if self.is_test || self.has_tests { 0 } else { 1 }
+    }
+}
+
 type OnOpen = Rc<dyn Fn(PathBuf, Option<usize>, &mut Window, &mut App)>;
 
 /// Quick open: fuzzy search over the project's files and tests.
@@ -184,20 +209,24 @@ impl QuickOpen {
     fn set_query(&mut self, query: &str) {
         let query = query.trim();
         if query.is_empty() {
-            // Files only, in tree order, before anything is typed.
-            self.matches = self
-                .candidates
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| !c.is_test)
+            // Files only, test files first, in tree order, before anything
+            // is typed.
+            let mut files: Vec<usize> = (0..self.candidates.len())
+                .filter(|&i| !self.candidates[i].is_test)
+                .collect();
+            files.sort_by_key(|&i| self.candidates[i].tier());
+            self.matches = files
+                .into_iter()
                 .take(MAX_RESULTS)
-                .map(|(i, _)| (i, Vec::new()))
+                .map(|i| (i, Vec::new()))
                 .collect();
             return;
         }
-        self.matches = fuzzy_filter(
+        self.matches = fuzzy_filter_tiered(
             query,
-            self.candidates.iter().map(|c| c.search.as_str()),
+            self.candidates
+                .iter()
+                .map(|c| (c.search.as_str(), c.tier())),
             MAX_RESULTS,
         )
         .into_iter()
@@ -275,7 +304,25 @@ impl Render for QuickOpen {
         });
         let view = cx.entity().downgrade();
         let confirm_view = view.clone();
-        Command::new(&self.state)
+        let len = self.matches.len();
+        let paging_state = self.state.clone();
+        // The command list binds only the arrow keys; page keys are handled
+        // here, before the query input sees them.
+        let paging = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let keystroke = &event.keystroke;
+            let modifiers = keystroke.modifiers;
+            if modifiers.alt || modifiers.shift || modifiers.platform {
+                return;
+            }
+            let current = paging_state.read(cx).selected_index().map(|ix| ix.row);
+            if let Some(row) = page_target(current, len, &keystroke.key, modifiers.control) {
+                paging_state.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::new(row)), window, cx)
+                });
+                cx.stop_propagation();
+            }
+        };
+        let list = Command::new(&self.state)
             .items(items)
             .filterable(false)
             .placeholder("Go to file or test…")
@@ -310,7 +357,8 @@ impl Render for QuickOpen {
                     on_open(c.path, c.line, window, cx);
                 }
             })
-            .on_cancel(|window, cx| window.close_dialog(cx))
+            .on_cancel(|window, cx| window.close_dialog(cx));
+        div().capture_key_down(paging).child(list)
     }
 }
 
@@ -335,4 +383,28 @@ pub fn open_quick_open(
             .close_button(false)
             .child(view.clone())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PAGE_ROWS, page_target};
+
+    #[test]
+    fn page_keys_move_by_a_page_and_stop_at_the_ends() {
+        let len = PAGE_ROWS * 3;
+        assert_eq!(
+            page_target(Some(0), len, "pagedown", false),
+            Some(PAGE_ROWS)
+        );
+        assert_eq!(page_target(None, len, "pagedown", false), Some(PAGE_ROWS));
+        assert_eq!(
+            page_target(Some(len - 2), len, "pagedown", false),
+            Some(len - 1)
+        );
+        assert_eq!(page_target(Some(3), len, "pageup", false), Some(0));
+        assert_eq!(page_target(Some(5), len, "pagedown", true), Some(len - 1));
+        assert_eq!(page_target(Some(5), len, "pageup", true), Some(0));
+        assert_eq!(page_target(Some(0), 0, "pagedown", false), None);
+        assert_eq!(page_target(Some(0), len, "down", false), None);
+    }
 }
