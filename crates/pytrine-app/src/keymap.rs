@@ -8,9 +8,13 @@
 
 use std::collections::BTreeMap;
 
+use gpui_kit::component::input;
 use gpui_kit::*;
 
 use crate::text_selection::{CopySelection, SelectAllText, TEXT_CONTEXT};
+
+/// Key context of gpui-kit's text inputs (`InputState`).
+const INPUT_CONTEXT: &str = "Input";
 
 actions!(
     pytrine,
@@ -255,6 +259,13 @@ pub fn init(overrides: &BTreeMap<String, String>, cx: &mut App) {
             SelectAllText,
             Some(TEXT_CONTEXT),
         ),
+    ]);
+    // IBM CUA clipboard keys in every text input. Bound after gpui-kit's own
+    // input bindings so Shift+Delete cuts instead of deleting.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-insert", input::Copy, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-insert", input::Paste, Some(INPUT_CONTEXT)),
+        KeyBinding::new("shift-delete", input::Cut, Some(INPUT_CONTEXT)),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

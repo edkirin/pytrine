@@ -157,6 +157,12 @@ instead.
 | Ctrl+Q                   | Cmd+Q          | Quit                        |
 | Ctrl+C / Ctrl+Insert     | Cmd+C          | Copy selected text          |
 | Ctrl+A                   | Cmd+A          | Select all (output, preview) |
+| Shift+Insert             | Shift+Insert   | Paste (text inputs)         |
+| Shift+Delete             | Shift+Delete   | Cut (text inputs)           |
+
+Text inputs (find, filter and search fields) also take the
+IBM CUA clipboard keys: Ctrl+Insert copies, Shift+Insert pastes and
+Shift+Delete cuts, next to the usual Ctrl+C / Ctrl+V / Ctrl+X.
 
 *Toggle watch mode*, *Reload project* and *Toggle light/dark theme* have no
 default shortcut; all actions are in the command palette. Shortcuts can be
