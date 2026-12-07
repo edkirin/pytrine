@@ -16,8 +16,23 @@ it as the GitHub release notes.
 - *Locate file* (Ctrl+L, or the new button in the project explorer's toolbar)
   selects the file of the active preview, or of the selected test in a run
   tab, in the project explorer, expanding its folders and scrolling to it.
+- The project explorer's toolbar has *Expand all*, *Collapse all* and
+  *Expand tests* buttons. *Expand tests* opens just the folders that hold
+  tests, collapses the rest and selects the tests folder (the first
+  `testpaths` entry, else a top-level `tests` or `test` folder).
+- Filter the project explorer: press `/` in the explorer (or use the filter
+  button or the command palette) and type to show only the files whose name
+  contains the text (or whose path does, when it has a `/`), with their
+  folders opened. Escape closes the filter and restores the whole tree.
 - Text inputs accept the IBM CUA clipboard shortcuts: Ctrl+Insert copies,
   Shift+Insert pastes and Shift+Delete cuts.
+
+### Changed
+
+- Clicking a file in the project explorer shows it in a preview tab (title in
+  italics) that the next clicked file replaces, instead of opening a new tab
+  for every file. Double-click the file or press Enter on it to open it in a
+  tab of its own; double-clicking the preview tab keeps it too.
 
 ## [1.0.0] - 2026-12-05
 

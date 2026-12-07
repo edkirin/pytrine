@@ -16,6 +16,10 @@ use crate::text_selection::{CopySelection, SelectAllText, TEXT_CONTEXT};
 /// Key context of gpui-kit's text inputs (`InputState`).
 const INPUT_CONTEXT: &str = "Input";
 
+/// Key context of the project explorer's tree (not its filter bar), where
+/// `/` opens the filter.
+pub const PROJECT_TREE_CONTEXT: &str = "ProjectTree";
+
 actions!(
     pytrine,
     [
@@ -41,6 +45,7 @@ actions!(
         ToggleSoftWrap,
         ToggleFileTests,
         LocateFile,
+        FilterExplorer,
         About,
     ]
 );
@@ -171,6 +176,13 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-l",
         LocateFile
     ),
+    spec!(
+        "filter_explorer",
+        "Filter project explorer",
+        "",
+        "",
+        FilterExplorer
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",
@@ -260,6 +272,13 @@ pub fn init(overrides: &BTreeMap<String, String>, cx: &mut App) {
             Some(TEXT_CONTEXT),
         ),
     ]);
+    // "/" filters the explorer only while its tree has the focus, so it is
+    // still typed everywhere else.
+    cx.bind_keys([KeyBinding::new(
+        "/",
+        FilterExplorer,
+        Some(PROJECT_TREE_CONTEXT),
+    )]);
     // IBM CUA clipboard keys in every text input. Bound after gpui-kit's own
     // input bindings so Shift+Delete cuts instead of deleting.
     cx.bind_keys([

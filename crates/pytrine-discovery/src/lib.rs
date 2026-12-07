@@ -11,7 +11,7 @@ use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
-pub use config::{Matchers, PytestConfig, read_config};
+pub use config::{Matchers, PytestConfig, read_config, tests_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestKind {

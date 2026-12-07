@@ -183,9 +183,73 @@ pub fn read_config(root: &Path) -> PytestConfig {
         .unwrap_or_default()
 }
 
+/// The project's tests folder (or file): the first `testpaths` entry that
+/// holds tests, else a top-level `tests` or `test` folder that does, else the
+/// only top-level folder that does. `top_level` lists the folders directly in
+/// `root`; `has_tests` says whether a path holds tests.
+pub fn tests_dir(
+    root: &Path,
+    testpaths: &[String],
+    top_level: &[PathBuf],
+    has_tests: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // Globs in testpaths (pytest 7.2+) are skipped: they name several paths.
+    let configured = testpaths
+        .iter()
+        .filter(|p| !has_glob_chars(p))
+        .map(|p| root.join(p))
+        .find(|p| has_tests(p));
+    if configured.is_some() {
+        return configured;
+    }
+    let with_tests: Vec<&PathBuf> = top_level.iter().filter(|p| has_tests(p)).collect();
+    let named = with_tests.iter().find(|p| {
+        p.file_name()
+            .is_some_and(|name| name == "tests" || name == "test")
+    });
+    if let Some(dir) = named {
+        return Some((*dir).clone());
+    }
+    match with_tests.as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_dir_prefers_testpaths_then_name_then_only_folder() {
+        let root = Path::new("/p");
+        let top = [root.join("src"), root.join("tests"), root.join("it")];
+        let with =
+            |dirs: &'static [&'static str]| move |p: &Path| dirs.iter().any(|d| p == root.join(d));
+        // The first testpaths entry with tests wins, "./" and "/" included.
+        assert_eq!(
+            tests_dir(
+                root,
+                &["missing".into(), "./it/".into()],
+                &top,
+                with(&["it", "tests"])
+            ),
+            Some(root.join("it"))
+        );
+        // Globs are skipped; a top-level "tests" folder is next.
+        assert_eq!(
+            tests_dir(root, &["i*".into()], &top, with(&["it", "tests"])),
+            Some(root.join("tests"))
+        );
+        // Otherwise the only top-level folder with tests.
+        assert_eq!(
+            tests_dir(root, &[], &top, with(&["src"])),
+            Some(root.join("src"))
+        );
+        // Several candidates and none named tests: no guess.
+        assert_eq!(tests_dir(root, &[], &top, with(&["src", "it"])), None);
+        assert_eq!(tests_dir(root, &[], &top, with(&[])), None);
+    }
 
     #[test]
     fn defaults_match_pytest() {

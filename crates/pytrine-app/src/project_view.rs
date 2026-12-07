@@ -50,6 +50,9 @@ pub struct ProjectView {
     explorer: Entity<Explorer>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    /// The code tab that is only a preview: the next file clicked in the
+    /// explorer replaces it. Opening its file for good keeps it.
+    preview: Option<EntityId>,
     /// The run tab used most recently, for Rerun / Stop shortcuts.
     last_run: Option<WeakEntity<RunView>>,
     explorer_width: f32,
@@ -89,6 +92,7 @@ impl ProjectView {
         let explorer = cx.new(|cx| Explorer::new(project.clone(), &state, cx));
         let subscriptions = vec![
             cx.subscribe(&explorer, |this, _, event, cx| match event {
+                ExplorerEvent::PreviewFile(path) => this.preview_file(path.clone(), cx),
                 ExplorerEvent::OpenFile(path) => this.open_file(path.clone(), None, cx),
                 ExplorerEvent::StateChanged => cx.emit(ProjectViewEvent::StateChanged),
             }),
@@ -126,6 +130,7 @@ impl ProjectView {
             explorer,
             tabs: Vec::new(),
             active_tab: None,
+            preview: None,
             last_run: None,
             explorer_width: state
                 .explorer_width
@@ -261,7 +266,44 @@ impl ProjectView {
         &self.project
     }
 
-    /// Opens (or focuses) a preview of `path`, optionally revealing a line.
+    /// Whether the tab at `ix` is the preview tab.
+    fn is_preview(&self, ix: usize) -> bool {
+        matches!(self.tabs.get(ix), Some(Tab::Code(v)) if Some(v.entity_id()) == self.preview)
+    }
+
+    /// Shows `path` in the preview tab (replacing the file it showed), or
+    /// focuses the tab that already has it.
+    pub fn preview_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let path = path.canonicalize().unwrap_or(path);
+        if let Some(ix) = self.code_tab(&path, cx) {
+            self.active_tab = Some(ix);
+            cx.emit(ProjectViewEvent::StateChanged);
+            cx.notify();
+            return;
+        }
+        // Look up the old preview before the new view takes its place.
+        let old = (0..self.tabs.len()).find(|&ix| self.is_preview(ix));
+        let project = self.project.clone();
+        let view = cx.new(|cx| CodeView::new(path, project, cx));
+        self.preview = Some(view.entity_id());
+        let tab = Tab::Code(view);
+        let ix = match old {
+            Some(ix) => {
+                self.tabs[ix] = tab;
+                ix
+            }
+            None => {
+                self.tabs.push(tab);
+                self.tabs.len() - 1
+            }
+        };
+        self.active_tab = Some(ix);
+        cx.emit(ProjectViewEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// Opens (or focuses) a tab with `path`, optionally revealing a line. A
+    /// preview of `path` becomes a tab of its own.
     pub fn open_file(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
         let existing = self.tabs.iter().position(|t| match t {
@@ -269,7 +311,12 @@ impl ProjectView {
             _ => false,
         });
         let ix = match existing {
-            Some(ix) => ix,
+            Some(ix) => {
+                if self.is_preview(ix) {
+                    self.preview = None;
+                }
+                ix
+            }
             None => {
                 let project = self.project.clone();
                 self.tabs
@@ -415,6 +462,11 @@ impl ProjectView {
         }
     }
 
+    /// Opens (or focuses) the explorer's filter bar.
+    pub fn filter_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.update(cx, |e, cx| e.open_filter(window, cx));
+    }
+
     /// Find in the active tab: the preview's file or the run's output.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
@@ -543,6 +595,7 @@ impl ProjectView {
 
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = Some(ix) == self.active_tab;
+            let preview = self.is_preview(ix);
             let (icon, title, tooltip): (AnyElement, SharedString, SharedString) = match tab {
                 Tab::Code(view) => {
                     let view = view.read(cx);
@@ -600,7 +653,7 @@ impl ProjectView {
                             .hover(|s| s.bg(colors.hover))
                     })
                     .child(icon)
-                    .child(title)
+                    .child(div().when(preview, |d| d.italic()).child(title))
                     .child(
                         div()
                             .id(("tab-close", ix))
@@ -617,7 +670,11 @@ impl ProjectView {
                                 this.close_tab(ix, cx);
                             })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        // Double-clicking the preview tab keeps it open.
+                        if event.click_count() >= 2 && this.is_preview(ix) {
+                            this.preview = None;
+                        }
                         this.active_tab = Some(ix);
                         if let Some(Tab::Run(view, _)) = this.tabs.get(ix) {
                             this.last_run = Some(view.downgrade());

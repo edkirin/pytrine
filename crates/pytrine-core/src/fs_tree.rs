@@ -1,6 +1,6 @@
 //! Scanning of a project directory into an in-memory tree for the explorer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -186,10 +186,98 @@ pub fn scan_project(root: &Path, options: &ExplorerOptions) -> Result<FsNode> {
     Ok(assemble(name, root, &mut dirs))
 }
 
+/// Files under `node` matching the explorer filter `query`, plus the folders
+/// above them (up to, not including, `node`). A query with a `/` matches the
+/// path relative to `node`, else the file name; both with smart case
+/// ([`crate::text_search::contains`]). Folders are never matched themselves.
+pub fn filter_matches(node: &FsNode, query: &str) -> HashSet<PathBuf> {
+    let query = query.trim();
+    let by_path = query.contains('/');
+    let mut out = HashSet::new();
+    collect_matches(node, &node.path, query, by_path, &mut out);
+    out
+}
+
+/// Adds the matches below `node` to `out`; returns whether there were any.
+fn collect_matches(
+    node: &FsNode,
+    root: &Path,
+    query: &str,
+    by_path: bool,
+    out: &mut HashSet<PathBuf>,
+) -> bool {
+    let mut any = false;
+    for child in node.children() {
+        let matched = if child.is_dir() {
+            collect_matches(child, root, query, by_path, out)
+        } else if by_path {
+            let rel = child.path.strip_prefix(root).unwrap_or(&child.path);
+            crate::text_search::contains(&rel.to_string_lossy(), query)
+        } else {
+            crate::text_search::contains(&child.name, query)
+        };
+        if matched {
+            out.insert(child.path.clone());
+            any = true;
+        }
+    }
+    any
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn filter_matches_files_and_their_folders() {
+        let file = |path: &str| FsNode {
+            name: path.rsplit('/').next().unwrap().into(),
+            path: PathBuf::from(path),
+            kind: FsNodeKind::File,
+        };
+        let dir = |path: &str, children: Vec<FsNode>| FsNode {
+            name: path.rsplit('/').next().unwrap().into(),
+            path: PathBuf::from(path),
+            kind: FsNodeKind::Dir { children },
+        };
+        let tree = dir(
+            "/p",
+            vec![
+                dir(
+                    "/p/tests",
+                    vec![
+                        dir("/p/tests/unit", vec![file("/p/tests/unit/test_cart.py")]),
+                        file("/p/tests/conftest.py"),
+                    ],
+                ),
+                dir("/p/cart", vec![file("/p/cart/models.py")]),
+                file("/p/Cart.md"),
+            ],
+        );
+        let sorted = |set: HashSet<PathBuf>| {
+            let mut v: Vec<String> = set.iter().map(|p| p.display().to_string()).collect();
+            v.sort();
+            v
+        };
+        // Name match, smart case; the "cart" folder itself does not match.
+        assert_eq!(
+            sorted(filter_matches(&tree, "cart")),
+            [
+                "/p/Cart.md",
+                "/p/tests",
+                "/p/tests/unit",
+                "/p/tests/unit/test_cart.py"
+            ]
+        );
+        assert_eq!(sorted(filter_matches(&tree, "Cart")), ["/p/Cart.md"]);
+        // With a "/" the relative path is matched.
+        assert_eq!(
+            sorted(filter_matches(&tree, "cart/")),
+            ["/p/cart", "/p/cart/models.py"]
+        );
+        assert!(filter_matches(&tree, "nothing").is_empty());
+    }
 
     fn names(node: &FsNode) -> Vec<&str> {
         node.children().iter().map(|c| c.name.as_str()).collect()
