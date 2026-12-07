@@ -233,7 +233,10 @@ session* turned off in the settings, the session is not restored.
 The command palette (Ctrl+Shift+P, or the search button in the header) lists
 every action with its shortcut. Quick open (Ctrl+P) fuzzy-searches the
 project's files and tests (`test_name`, `Class::test`, `tests/x.py`) and opens
-the file at the chosen test.
+the file at the chosen test. Test files and tests are listed before the other
+files, best match first within each group. Page Up / Page Down move the
+selection by a page, Ctrl+Page Up / Ctrl+Page Down to the first or last
+result.
 
 *Locate file* (Ctrl+L, or the target button in the explorer's toolbar) selects
 the active preview's file in the explorer, expanding its folders and scrolling
