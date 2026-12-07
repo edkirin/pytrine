@@ -1,0 +1,21 @@
+name: Branch
+
+# Tests develop and main after every push (merged pull requests, the release
+# commit and its back-merge). Besides checking the merge result, this saves
+# the cargo cache on the branch itself: caches saved by pull request runs are
+# visible only to that pull request, while a cache saved on develop or main
+# is restored by every pull request into it.
+on:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
