@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
     list::ListItem,
     menu::PopupMenuItem,
     tree::{TreeEvent, TreeItem, TreeState, tree},
@@ -15,7 +16,9 @@ use pytrine_core::{FsNode, ProjectState};
 use pytrine_runner::TestStatus;
 
 use crate::assets::ExtraIcon;
+use crate::keymap::LocateFile;
 use crate::project::Project;
+use crate::settings_store::AppSettings;
 use crate::theme::{ActiveTheme as _, ThemeColors};
 
 pub enum ExplorerEvent {
@@ -93,6 +96,19 @@ impl Explorer {
             .collect();
         expanded.sort();
         (expanded, self.selected.clone())
+    }
+
+    /// Expands the folders above `path`, selects it and scrolls it into view.
+    /// Does nothing for files the tree does not show (hidden or filtered).
+    pub fn locate(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let id = SharedString::from(path.to_string_lossy().into_owned());
+        self.tree.update(cx, |tree, cx| {
+            tree.reveal_item(&id, ScrollStrategy::Center, cx);
+            if let Some(ix) = tree.index_of(&id) {
+                tree.set_selected_index(Some(ix), cx);
+            }
+        });
     }
 
     /// Rebuilds tree items when the project's file tree changed, keeping
@@ -205,10 +221,23 @@ impl Render for Explorer {
             .flex_row()
             .items_center()
             .h(px(32.))
-            .px_3()
+            .pl_3()
+            .pr_1()
             .text_xs()
             .text_color(colors.text_muted)
-            .child("PROJECT");
+            .child(div().flex_1().min_w_0().child("PROJECT"))
+            .child(
+                Button::new("locate-file")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(ExtraIcon::Locate))
+                    .tooltip(crate::keymap::tooltip(
+                        "Locate file",
+                        "locate_file",
+                        &AppSettings::get(cx).keymap,
+                    ))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(LocateFile), cx)),
+            );
 
         let project = self.project.read(cx);
         let body = if let Some(err) = project.scan_error() {

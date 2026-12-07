@@ -11,6 +11,12 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+### Added
+
+- *Locate file* (Ctrl+L, or the new button in the project explorer's toolbar)
+  selects the file of the active preview, or of the selected test in a run
+  tab, in the project explorer, expanding its folders and scrolling to it.
+
 ## [1.0.0] - 2026-12-05
 
 ### Changed

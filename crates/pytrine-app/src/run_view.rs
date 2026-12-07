@@ -1026,6 +1026,14 @@ impl RunView {
     }
 
     /// Source location of a node: (absolute path, zero-based line).
+    /// File of the selected test or module, if one is selected.
+    pub fn selected_path(&self, cx: &App) -> Option<PathBuf> {
+        if self.selected == RunModel::ROOT {
+            return None;
+        }
+        self.node_location(self.selected, cx).map(|(path, _)| path)
+    }
+
     fn node_location(&self, ix: usize, cx: &App) -> Option<(PathBuf, usize)> {
         let node = self.model.node(ix);
         let (path, line) = node.location.clone().or_else(|| match node.kind {

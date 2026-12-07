@@ -402,6 +402,19 @@ impl ProjectView {
         }
     }
 
+    /// Selects the active tab's file in the explorer: the preview's file, or
+    /// the file of the test selected in a run tab.
+    pub fn locate_file(&mut self, cx: &mut Context<Self>) {
+        let path = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(Tab::Code(view)) => Some(view.read(cx).path().clone()),
+            Some(Tab::Run(view, _)) => view.read(cx).selected_path(cx),
+            _ => None,
+        };
+        if let Some(path) = path {
+            self.explorer.update(cx, |e, cx| e.locate(&path, cx));
+        }
+    }
+
     /// Find in the active tab: the preview's file or the run's output.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab.and_then(|ix| self.tabs.get(ix)) {

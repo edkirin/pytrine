@@ -149,6 +149,7 @@ instead.
 | Ctrl+F                   | Cmd+F          | Find in preview / output    |
 | F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
 | Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
+| Ctrl+L                   | Cmd+L          | Locate file in explorer     |
 | Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
 | Alt+T                    | Option+T       | Toggle tests panel (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
@@ -221,6 +222,12 @@ The command palette (Ctrl+Shift+P, or the search button in the header) lists
 every action with its shortcut. Quick open (Ctrl+P) fuzzy-searches the
 project's files and tests (`test_name`, `Class::test`, `tests/x.py`) and opens
 the file at the chosen test.
+
+*Locate file* (Ctrl+L, or the target button in the explorer's toolbar) selects
+the active preview's file in the explorer, expanding its folders and scrolling
+it into view. In a run tab it locates the file of the selected test. Files the
+explorer hides (ignored, or filtered out by *Only files with tests*) cannot be
+located.
 
 ## Watch mode
 

@@ -36,6 +36,7 @@ actions!(
         GoToLine,
         ToggleSoftWrap,
         ToggleFileTests,
+        LocateFile,
         About,
     ]
 );
@@ -159,6 +160,13 @@ pub static ACTIONS: &[ActionSpec] = &[
         "alt-t",
         ToggleFileTests
     ),
+    spec!(
+        "locate_file",
+        "Locate file in project explorer",
+        "ctrl-l",
+        "cmd-l",
+        LocateFile
+    ),
     spec!("reload_project", "Reload project", "", "", ReloadProject),
     spec!(
         "toggle_theme",
@@ -262,6 +270,21 @@ pub fn update(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, cx
     }
 }
 
+/// Tooltip text for `label` with the effective shortcut of the action `id`
+/// appended (`Locate file (Ctrl+L)`), or just `label` when it is unbound.
+pub fn tooltip(label: &str, id: &str, overrides: &BTreeMap<String, String>) -> String {
+    let keys = ACTIONS
+        .iter()
+        .find(|spec| spec.id == id)
+        .map(|spec| spec.keys(overrides))
+        .unwrap_or_default();
+    if keys.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} ({})", display(keys))
+    }
+}
+
 /// Human-readable form of a keystroke sequence (`Ctrl+Shift+P`).
 pub fn display(keys: &str) -> String {
     keys.split_whitespace()
@@ -299,4 +322,35 @@ pub fn display(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIONS, BTreeMap, display, tooltip};
+
+    #[test]
+    fn tooltip_appends_effective_shortcut() {
+        let mut overrides = BTreeMap::new();
+        let default = display(
+            ACTIONS
+                .iter()
+                .find(|s| s.id == "locate_file")
+                .unwrap()
+                .default_keys(),
+        );
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            format!("Locate file ({default})")
+        );
+        overrides.insert("locate_file".into(), "alt-f1".into());
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            "Locate file (Alt+F1)"
+        );
+        overrides.insert("locate_file".into(), String::new());
+        assert_eq!(
+            tooltip("Locate file", "locate_file", &overrides),
+            "Locate file"
+        );
+    }
 }
