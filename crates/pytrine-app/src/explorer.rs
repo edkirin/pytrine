@@ -24,6 +24,11 @@ use crate::settings_store::AppSettings;
 use crate::theme::{ActiveTheme as _, ThemeColors};
 
 pub enum ExplorerEvent {
+    /// A file was clicked: show it in the preview tab, which the next
+    /// clicked file replaces.
+    PreviewFile(PathBuf),
+    /// A file was double-clicked or confirmed with Enter: open it in a tab
+    /// of its own.
     OpenFile(PathBuf),
     /// Expanded folders or the selection changed.
     StateChanged,
@@ -516,11 +521,17 @@ impl Render for Explorer {
                                     .child(item.label.clone()),
                             ),
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |event, _, cx| {
                         if !is_dir {
                             let path = path.clone();
-                            view.update(cx, |_, cx| cx.emit(ExplorerEvent::OpenFile(path)))
-                                .ok();
+                            // The first click of a double click previews, the
+                            // second opens the same file for good.
+                            let event = if event.click_count() >= 2 {
+                                ExplorerEvent::OpenFile(path)
+                            } else {
+                                ExplorerEvent::PreviewFile(path)
+                            };
+                            view.update(cx, |_, cx| cx.emit(event)).ok();
                         }
                     })
             })
@@ -594,9 +605,23 @@ impl Render for Explorer {
                     }))
                     // Escape in the tree closes the filter too.
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" && this.filter.is_some() {
+                        let key = event.keystroke.key.as_str();
+                        if key == "escape" && this.filter.is_some() {
                             this.close_filter(window, cx);
                             cx.stop_propagation();
+                        } else if key == "enter" && !event.keystroke.modifiers.modified() {
+                            // Enter on a file opens it; on a folder the tree
+                            // toggles it.
+                            let file = this
+                                .tree
+                                .read(cx)
+                                .selected_entry()
+                                .filter(|entry| !entry.is_folder())
+                                .map(|entry| PathBuf::from(entry.item().id.as_ref()));
+                            if let Some(path) = file.filter(|p| !p.is_dir()) {
+                                cx.emit(ExplorerEvent::OpenFile(path));
+                                cx.stop_propagation();
+                            }
                         }
                     }))
                     .child(body),

@@ -30,6 +30,11 @@ pytrine /path/to/project --run tests/  # ...and start a run
 than once. See [Command line and editors](#command-line-and-editors) for all
 options. `pytrine --version` prints the version.
 
+Clicking a file in the explorer shows it in a preview tab (its title in
+italics) that the next clicked file replaces, so browsing does not pile up
+tabs. Double-click the file, or press Enter on it, to open it in a tab of its
+own; double-clicking the preview tab's title keeps it open too.
+
 Run tests from the explorer's context menu (folder or file), from the ▶ icons
 in the preview gutter (module, class, test), or with `--run`. A test file preview
 has a *Tests* panel on its left listing the file's classes and test functions
