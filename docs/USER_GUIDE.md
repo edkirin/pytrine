@@ -150,6 +150,7 @@ instead.
 | F3 / Shift+F3            | F3 / Shift+F3  | Find next / previous        |
 | Ctrl+G                   | Ctrl+G         | Go to line (preview)        |
 | Ctrl+L                   | Cmd+L          | Locate file in explorer     |
+| /                        | /              | Filter explorer (explorer focused) |
 | Alt+Z                    | Option+Z       | Toggle soft wrap (preview / output) |
 | Alt+T                    | Option+T       | Toggle tests panel (preview)        |
 | Ctrl+W                   | Cmd+W          | Close tab                   |
@@ -234,6 +235,24 @@ the active preview's file in the explorer, expanding its folders and scrolling
 it into view. In a run tab it locates the file of the selected test. Files the
 explorer hides (ignored, or filtered out by *Only files with tests*) cannot be
 located.
+
+The explorer's toolbar also has *Expand tests* (the flask button), *Expand
+all* and *Collapse all*. *Expand tests* expands exactly the folders that hold
+tests, collapses every other folder and selects the project's tests folder:
+the first `testpaths` entry from the pytest configuration that holds tests,
+else a top-level `tests` or `test` folder, else the only top-level folder with
+tests. *Collapse all* moves a selection inside a folder to its top-level
+folder.
+
+To filter the explorer, press `/` while it has the focus (or click the filter
+button in its toolbar, or run *Filter project explorer* from the command
+palette) and type. The tree then shows only the files whose name contains the
+text, with all their folders open; a query with a `/` (`unit/test_`) is
+matched against the path from the project root instead. Matching is smart
+case: all lowercase ignores case, an uppercase letter makes it case
+sensitive. Enter selects the first match and moves to the tree. Escape, in the
+filter or in the tree, closes the filter and shows the whole tree again, with
+your folders as they were and the selected file revealed.
 
 ## Watch mode
 

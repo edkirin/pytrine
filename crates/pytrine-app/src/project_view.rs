@@ -415,6 +415,11 @@ impl ProjectView {
         }
     }
 
+    /// Opens (or focuses) the explorer's filter bar.
+    pub fn filter_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.update(cx, |e, cx| e.open_filter(window, cx));
+    }
+
     /// Find in the active tab: the preview's file or the run's output.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab.and_then(|ix| self.tabs.get(ix)) {

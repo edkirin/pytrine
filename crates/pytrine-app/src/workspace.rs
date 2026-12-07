@@ -390,6 +390,12 @@ impl Workspace {
         }
     }
 
+    fn filter_explorer(&mut self, _: &FilterExplorer, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.active_project().cloned() {
+            project.update(cx, |p, cx| p.filter_explorer(window, cx));
+        }
+    }
+
     fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.active_project().cloned() {
             project.update(cx, |p, cx| p.go_to_line(window, cx));
@@ -818,6 +824,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_soft_wrap))
             .on_action(cx.listener(Self::toggle_file_tests))
             .on_action(cx.listener(Self::locate_file))
+            .on_action(cx.listener(Self::filter_explorer))
             .on_action(cx.listener(Self::command_palette))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::open_settings))
