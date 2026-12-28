@@ -513,6 +513,11 @@ impl ProjectView {
             .then_some(last)
     }
 
+    /// Command state of the run that Rerun / Stop act on, if any.
+    pub fn run_commands(&self, cx: &App) -> Option<crate::run_view::RunCommands> {
+        self.current_run().map(|view| view.read(cx).commands())
+    }
+
     pub fn rerun(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.current_run() {
             view.update(cx, |v, cx| v.rerun(cx));
@@ -579,18 +584,15 @@ impl ProjectView {
         }
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The tabs (previews, run tabs, history), shown in the window header.
+    pub fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.app_theme().colors;
         let root = self.project.read(cx).root().clone();
         let mut bar = div()
             .id("tab-bar")
             .flex()
             .flex_row()
-            .flex_none()
-            .h(px(34.))
-            .bg(colors.bar)
-            .border_b_1()
-            .border_color(colors.border)
+            .h_full()
             .overflow_x_scroll();
 
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -688,7 +690,7 @@ impl ProjectView {
                     }),
             );
         }
-        bar
+        bar.into_any_element()
     }
 }
 
@@ -697,13 +699,7 @@ impl Render for ProjectView {
         let colors = cx.app_theme().colors;
 
         let main = if let Some(tab) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.render_tab_bar(cx))
-                .child(div().flex_1().min_h_0().child(tab.view()))
-                .into_any_element()
+            div().size_full().child(tab.view()).into_any_element()
         } else {
             div()
                 .size_full()

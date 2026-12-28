@@ -5,9 +5,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    Icon, IconName, Sizable as _,
+    Icon, IconName, Sizable as _, Size,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
+    popover::Popover,
+    progress::Progress,
+    spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,14 +19,21 @@ use pytrine_core::{Session, WindowMode, WindowState};
 use crate::cli::OpenRequest;
 use crate::explorer::project_name;
 use crate::keymap::*;
+use crate::project_switcher::{ProjectSwitcher, SwitcherEvent, SwitcherProject};
 use crate::project_view::{ProjectView, ProjectViewEvent};
 use crate::settings_store::AppSettings;
 use crate::theme::ActiveTheme as _;
 
 pub struct Workspace {
-    projects: Vec<(Entity<ProjectView>, Subscription)>,
-    active: Option<usize>,
+    /// The open project, with its subscriptions; one at a time, the
+    /// switcher replaces it.
+    project: Option<(Entity<ProjectView>, [Subscription; 2])>,
     session: Session,
+    /// The header dropdown of open and recent projects.
+    switcher: Entity<ProjectSwitcher>,
+    /// Name of the project being opened, while the opening waits for a
+    /// frame that shows it, and the task doing it.
+    opening: Option<(SharedString, Task<()>)>,
     focus: FocusHandle,
     /// Window title last set, to update it only when it changes.
     title: String,
@@ -45,7 +55,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let switcher = cx.new(|cx| ProjectSwitcher::new(window, cx));
         let subscriptions = vec![
+            cx.observe(&switcher, |_, _, cx| cx.notify()),
+            cx.subscribe(&switcher, |this, _, event, cx| {
+                this.switcher_event(event, cx)
+            }),
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)),
             cx.on_app_quit(|this, cx| {
                 this.save_run_tabs(cx);
@@ -67,26 +82,23 @@ impl Workspace {
         });
 
         let mut this = Self {
-            projects: Vec::new(),
-            active: None,
+            project: None,
             session: session.clone(),
+            switcher,
+            opening: None,
             focus: cx.focus_handle(),
             title: String::new(),
             _save_task: None,
             _settings_watcher: watch_settings_file(cx),
             _subscriptions: subscriptions,
         };
-        for path in &session.projects {
-            this.add_project(path.clone(), cx);
-        }
-        this.active = session
+        let restored = session
             .active_project
-            .filter(|&ix| ix < this.projects.len())
-            .or(if this.projects.is_empty() {
-                None
-            } else {
-                Some(0)
-            });
+            .and_then(|ix| session.projects.get(ix))
+            .or(session.projects.first());
+        if let Some(path) = restored {
+            this.set_project(path.clone(), cx);
+        }
 
         this.open_request(request, cx);
         this.record_window(window);
@@ -147,16 +159,15 @@ impl Workspace {
     }
 
     fn active_project(&self) -> Option<&Entity<ProjectView>> {
-        self.active
-            .and_then(|ix| self.projects.get(ix))
-            .map(|(p, _)| p)
+        self.project.as_ref().map(|(p, _)| p)
     }
 
     fn project_root(view: &Entity<ProjectView>, cx: &App) -> PathBuf {
         view.read(cx).project().read(cx).root().clone()
     }
 
-    fn add_project(&mut self, path: PathBuf, cx: &mut Context<Self>) -> usize {
+    /// Shows the project at `path`; the caller has closed the previous one.
+    fn set_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let state = self
             .session
             .project_states
@@ -171,71 +182,107 @@ impl Workspace {
                 this.schedule_save(cx);
             }
         });
-        self._subscriptions.push(subscription);
-        self.projects.push((view, observe));
-        self.projects.len() - 1
+        self.project = Some((view, [observe, subscription]));
     }
 
-    /// Opens a project in a new tab, or focuses its tab if already open.
+    /// Opens a project in place of the current one (closing it), unless it
+    /// is the current one.
     pub fn open_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
-        let existing = self
-            .projects
-            .iter()
-            .position(|(p, _)| Self::project_root(p, cx) == path);
         let limit = AppSettings::get(cx).general.recent_projects as usize;
         self.session.add_recent(path.clone(), limit);
-        let ix = match existing {
-            Some(ix) => ix,
-            None => self.add_project(path, cx),
+        let current = self.active_project().map(|v| Self::project_root(v, cx));
+        if current.as_ref() != Some(&path) {
+            self.close_project(cx);
+            self.set_project(path, cx);
+        }
+        self.session_changed(cx);
+        cx.notify();
+    }
+
+    /// Opens a project like [`Self::open_project`], after showing that it is
+    /// being opened: closing the current project and restoring the new one's
+    /// tabs block the window for a moment.
+    fn open_project_later(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let current = self.active_project().map(|v| Self::project_root(v, cx));
+        if current.as_ref() == Some(&path.canonicalize().unwrap_or(path.clone())) {
+            return;
+        }
+        let name: SharedString = project_name(&path).into();
+        let task = cx.spawn(async move |this, cx| {
+            // Long enough for a frame showing the indicator to be drawn.
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            this.update(cx, |this, cx| {
+                this.opening = None;
+                this.open_project(path, cx);
+            })
+            .ok();
+        });
+        self.opening = Some((name, task));
+        cx.notify();
+    }
+
+    /// Acts on a pick in the project switcher.
+    fn switcher_event(&mut self, event: &SwitcherEvent, cx: &mut Context<Self>) {
+        match event {
+            SwitcherEvent::Open(path) => self.open_project_later(path.clone(), cx),
+            SwitcherEvent::Close => self.close_and_show_welcome(cx),
+            SwitcherEvent::Forget(path) => {
+                self.session.remove_recent(path);
+                self.save_session_now();
+                cx.notify();
+            }
+        }
+    }
+
+    /// The projects for the switcher: the open one, then the recent ones.
+    fn switcher_projects(&self, cx: &App) -> Vec<SwitcherProject> {
+        let current = self.active_project().map(|v| Self::project_root(v, cx));
+        let recent = self
+            .session
+            .recent_projects
+            .iter()
+            .filter(|p| current.as_ref() != Some(*p))
+            .cloned();
+        current
+            .iter()
+            .cloned()
+            .chain(recent)
+            .map(|path| SwitcherProject {
+                name: project_name(&path),
+                active: current.as_ref() == Some(&path),
+                path,
+            })
+            .collect()
+    }
+
+    /// Closes the open project and shows the welcome screen.
+    fn close_and_show_welcome(&mut self, cx: &mut Context<Self>) {
+        self.close_project(cx);
+        self.session_changed(cx);
+        cx.notify();
+    }
+
+    fn close_project_action(&mut self, _: &CloseProject, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_and_show_welcome(cx);
+    }
+
+    fn switch_project(&mut self, _: &SwitchProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher
+            .update(cx, |s, cx| s.set_open(true, window, cx));
+    }
+
+    /// Closes the open project, saving its state and run tabs and
+    /// stopping its runs.
+    fn close_project(&mut self, cx: &mut Context<Self>) {
+        let Some((view, _)) = self.project.take() else {
+            return;
         };
-        self.active = Some(ix);
-        self.session_changed(cx);
-        cx.notify();
-    }
-
-    fn activate_project(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.projects.len() {
-            self.active = Some(ix);
-            self.session_changed(cx);
-            cx.notify();
-        }
-    }
-
-    /// Moves the project tab at `from` to position `to`; the active project
-    /// stays active.
-    fn move_project(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let len = self.projects.len();
-        if from >= len || to >= len || from == to {
-            return;
-        }
-        let active = self
-            .active
-            .and_then(|a| self.projects.get(a))
-            .map(|(v, _)| v.entity_id());
-        let item = self.projects.remove(from);
-        self.projects.insert(to, item);
-        self.active =
-            active.and_then(|id| self.projects.iter().position(|(v, _)| v.entity_id() == id));
-        self.session_changed(cx);
-        cx.notify();
-    }
-
-    fn close_project(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix >= self.projects.len() {
-            return;
-        }
-        let (view, _) = self.projects.remove(ix);
         view.read(cx).save_run_tabs(cx);
         self.record_project_state(&view, cx);
         view.update(cx, |p, cx| p.stop_all(cx));
-        self.active = match self.active {
-            _ if self.projects.is_empty() => None,
-            Some(a) if a > ix || a == self.projects.len() => Some(a - 1),
-            other => other,
-        };
-        self.session_changed(cx);
-        cx.notify();
     }
 
     // -- session -----------------------------------------------------------
@@ -267,15 +314,14 @@ impl Workspace {
     /// Writes every project's run tabs to disk (output included); done only
     /// on exit and close, not on every state change.
     fn save_run_tabs(&self, cx: &App) {
-        for (view, _) in &self.projects {
+        if let Some(view) = self.active_project() {
             view.read(cx).save_run_tabs(cx);
         }
     }
 
     fn record_all_project_states(&mut self, cx: &App) {
-        let views: Vec<_> = self.projects.iter().map(|(v, _)| v.clone()).collect();
-        for view in &views {
-            self.record_project_state(view, cx);
+        if let Some(view) = self.active_project().cloned() {
+            self.record_project_state(&view, cx);
         }
     }
 
@@ -286,11 +332,11 @@ impl Workspace {
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         self.session.projects = self
-            .projects
-            .iter()
-            .map(|(p, _)| Self::project_root(p, cx))
+            .active_project()
+            .map(|p| Self::project_root(p, cx))
+            .into_iter()
             .collect();
-        self.session.active_project = self.active;
+        self.session.active_project = self.project.as_ref().map(|_| 0);
         self.save_session_now();
     }
 
@@ -320,7 +366,8 @@ impl Workspace {
             if let Ok(Ok(Some(mut paths))) = paths.await
                 && let Some(path) = paths.pop()
             {
-                this.update(cx, |this, cx| this.open_project(path, cx)).ok();
+                this.update(cx, |this, cx| this.open_project_later(path, cx))
+                    .ok();
             }
         })
         .detach();
@@ -480,121 +527,36 @@ impl Workspace {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let mut tabs = div()
-            .id("project-tabs")
-            .flex()
-            .flex_row()
-            .items_center()
-            .h_full()
-            .overflow_x_scroll();
-        for (ix, (view, _)) in self.projects.iter().enumerate() {
-            let root = Self::project_root(view, cx);
-            let active = self.active == Some(ix);
-            let name: SharedString = project_name(&root).into();
-            let tooltip: SharedString = root.display().to_string().into();
-            tabs = tabs.child(
-                div()
-                    .id(("project-tab", ix))
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .h(px(28.))
-                    .pl_2p5()
-                    .pr_1()
-                    .mr_1()
-                    .rounded_md()
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(colors.hover)
-                            .text_color(colors.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |d| {
-                        d.text_color(colors.text_muted)
-                            .hover(|s| s.bg(colors.hover))
-                    })
-                    .child(name.clone())
-                    .child(
-                        div()
-                            .id(("project-close", ix))
-                            .p_0p5()
-                            .rounded_sm()
-                            .hover(|s| s.bg(colors.selection))
-                            .child(
-                                Icon::new(IconName::Close)
-                                    .xsmall()
-                                    .text_color(colors.text_muted),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_project(ix, cx);
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate_project(ix, cx)))
-                    .on_drag(
-                        DraggedProjectTab {
-                            ix,
-                            name: name.clone(),
-                        },
-                        |tab, _, _, cx| cx.new(|_| tab.clone()),
-                    )
-                    .drag_over::<DraggedProjectTab>(move |style, tab, _, cx| {
-                        if tab.ix == ix {
-                            return style;
-                        }
-                        // A bar on the side the tab will be put on.
-                        let accent = cx.app_theme().colors.accent;
-                        let side = if tab.ix < ix { px(-2.) } else { px(2.) };
-                        style.shadow(vec![BoxShadow {
-                            color: accent,
-                            offset: point(side, px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(0.),
-                            inset: true,
-                        }])
-                    })
-                    .on_drop(cx.listener(move |this, tab: &DraggedProjectTab, _, cx| {
-                        this.move_project(tab.ix, ix, cx);
-                    }))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
-                    }),
-            );
-        }
+        // The open project's tabs (previews, runs, history) fill the header.
+        let tabs = self
+            .active_project()
+            .cloned()
+            .map(|view| view.update(cx, |p, cx| p.render_tab_bar(cx)));
         div()
             .flex()
             .flex_row()
             .flex_none()
             .items_center()
             .gap_2()
+            .relative()
             .h(px(38.))
             .px_2()
             .bg(colors.bar)
             .border_b_1()
             .border_color(colors.border)
-            .child(Icon::new(crate::assets::ExtraIcon::FlaskConical).text_color(colors.accent))
-            .when(self.projects.is_empty(), |d| {
+            .when(self.is_loading(cx), |d| {
                 d.child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.text)
-                        .child("Pytrine"),
+                    div().absolute().left_0().right_0().bottom_0().child(
+                        Progress::new("project-loading")
+                            .loading(true)
+                            .with_size(Size::Size(px(2.)))
+                            .color(colors.accent),
+                    ),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().child(tabs))
-            .child(
-                Button::new("open-project")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open…")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenProject), cx)),
-            )
+            .child(render_app_menu(cx.entity().downgrade()))
+            .child(self.render_switcher(cx))
+            .child(div().flex_1().min_w_0().h_full().children(tabs))
             .child(
                 Button::new("command-palette")
                     .ghost()
@@ -603,22 +565,67 @@ impl Workspace {
                     .tooltip("Command palette")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(CommandPalette), cx)),
             )
-            .child(
-                Button::new("open-settings")
+    }
+
+    /// A project is being opened, or the open one is still being scanned.
+    fn is_loading(&self, cx: &App) -> bool {
+        self.opening.is_some()
+            || self
+                .active_project()
+                .is_some_and(|view| view.read(cx).project().read(cx).tree().is_none())
+    }
+
+    /// Shown in place of the project while another one is being opened.
+    fn render_opening(&self, name: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.app_theme().colors;
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .bg(colors.background)
+            .text_sm()
+            .text_color(colors.text_muted)
+            .child(Spinner::new().color(colors.accent))
+            .child(format!("Opening {name}…"))
+    }
+
+    /// The project switcher's trigger button and popover.
+    fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label: SharedString = match self.active_project() {
+            Some(view) => project_name(&Self::project_root(view, cx)).into(),
+            None => "Pytrine".into(),
+        };
+        let tooltip = crate::keymap::tooltip(
+            "Switch project",
+            "switch_project",
+            &AppSettings::get(cx).keymap,
+        );
+        let switcher = self.switcher.clone();
+        let content = switcher.clone();
+        let toggle = switcher.clone();
+        Popover::new("project-switcher")
+            .p_2()
+            .open(switcher.read(cx).is_open())
+            .track_focus(&switcher.read(cx).focus_handle(cx))
+            .on_open_change(move |open, window, cx| {
+                toggle.update(cx, |s, cx| s.set_open(*open, window, cx));
+            })
+            .trigger(
+                Button::new("project-switcher-button")
                     .ghost()
                     .small()
-                    .icon(IconName::Settings)
-                    .tooltip("Settings")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+                    .icon(
+                        Icon::new(crate::assets::ExtraIcon::FlaskConical)
+                            .text_color(cx.app_theme().colors.accent),
+                    )
+                    .label(label)
+                    .dropdown_caret(true)
+                    .tooltip(tooltip),
             )
-            .child(
-                Button::new("about")
-                    .ghost()
-                    .small()
-                    .icon(crate::assets::ExtraIcon::Info)
-                    .tooltip("About Pytrine")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx)),
-            )
+            .content(move |_, _, _| content.clone())
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -786,7 +793,7 @@ impl Workspace {
                                     .child(path.display().to_string()),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_project(open.clone(), cx)
+                                this.open_project_later(open.clone(), cx)
                             })),
                     );
                 }
@@ -798,8 +805,16 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_title(window, cx);
+        let projects = self.switcher_projects(cx);
+        self.switcher
+            .update(cx, |s, cx| s.set_projects(projects, cx));
         let colors = cx.app_theme().colors;
         let body = match self.active_project() {
+            _ if self.opening.is_some() => {
+                let name = self.opening.as_ref().map(|(n, _)| n.clone());
+                self.render_opening(name.unwrap_or_default(), cx)
+                    .into_any_element()
+            }
             Some(project) => project.clone().into_any_element(),
             None => self.render_welcome(cx).into_any_element(),
         };
@@ -807,6 +822,8 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::prompt_open_project))
+            .on_action(cx.listener(Self::switch_project))
+            .on_action(cx.listener(Self::close_project_action))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::close_other_tabs))
@@ -845,6 +862,53 @@ impl Render for Workspace {
     }
 }
 
+/// The hamburger menu at the left of the header: the app's main commands,
+/// with their shortcuts, enabled like the matching buttons.
+fn render_app_menu(workspace: WeakEntity<Workspace>) -> impl IntoElement {
+    Button::new("app-menu")
+        .ghost()
+        .small()
+        .icon(crate::assets::ExtraIcon::Menu)
+        .tooltip("Menu")
+        .dropdown_menu(move |menu, _, cx| {
+            let project = workspace
+                .upgrade()
+                .and_then(|w| w.read(cx).active_project().cloned());
+            let has_project = project.is_some();
+            let run = project.and_then(|p| p.read(cx).run_commands(cx));
+            let has_run = run.is_some();
+            let can = |f: fn(&crate::run_view::RunCommands) -> bool| run.as_ref().is_some_and(f);
+            menu.menu("Open project…", Box::new(OpenProject))
+                .menu("Switch project…", Box::new(SwitchProject))
+                .menu_with_enable("Reload project", Box::new(ReloadProject), has_project)
+                .menu_with_enable("Close project", Box::new(CloseProject), has_project)
+                .separator()
+                .menu("Command palette", Box::new(CommandPalette))
+                .menu_with_enable("Go to file or test", Box::new(QuickOpen), has_project)
+                .separator()
+                .menu_with_enable("Rerun", Box::new(Rerun), has_run)
+                .menu_with_enable(
+                    "Rerun failed tests",
+                    Box::new(RerunFailed),
+                    can(|r| r.can_rerun_failed),
+                )
+                .menu_with_enable("Stop run", Box::new(StopRun), can(|r| r.can_stop))
+                .menu_with_check_and_disabled(
+                    "Watch mode",
+                    can(|r| r.watching),
+                    Box::new(ToggleWatch),
+                    !has_run,
+                )
+                .menu_with_enable("Run history", Box::new(ShowHistory), has_project)
+                .separator()
+                .menu("Toggle light/dark theme", Box::new(ToggleTheme))
+                .menu("Settings", Box::new(OpenSettings))
+                .separator()
+                .menu("About Pytrine", Box::new(About))
+                .menu("Quit", Box::new(Quit))
+        })
+}
+
 /// Reloads the global settings when their file changes on disk.
 fn watch_settings_file(cx: &mut Context<Workspace>) -> Option<crate::watcher::FsWatcher> {
     let path = pytrine_core::Settings::default_path()?;
@@ -872,31 +936,4 @@ fn watch_settings_file(cx: &mut Context<Workspace>) -> Option<crate::watcher::Fs
     })
     .detach();
     Some(watcher)
-}
-
-/// A project tab being dragged to a new position; also its drag preview.
-#[derive(Clone)]
-struct DraggedProjectTab {
-    ix: usize,
-    name: SharedString,
-}
-
-impl Render for DraggedProjectTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.app_theme().colors;
-        div()
-            .flex()
-            .items_center()
-            .h(px(28.))
-            .px_2p5()
-            .rounded_md()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
-            .shadow_md()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(colors.text)
-            .child(self.name.clone())
-    }
 }

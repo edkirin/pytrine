@@ -24,6 +24,8 @@ actions!(
     pytrine,
     [
         OpenProject,
+        SwitchProject,
+        CloseProject,
         ToggleTheme,
         CloseTab,
         CloseOtherTabs,
@@ -114,6 +116,14 @@ pub static ACTIONS: &[ActionSpec] = &[
         "cmd-o",
         OpenProject
     ),
+    spec!(
+        "switch_project",
+        "Switch project…",
+        "ctrl-alt-o",
+        "cmd-alt-o",
+        SwitchProject
+    ),
+    spec!("close_project", "Close project", "", "", CloseProject),
     spec!("open_settings", "Settings", "ctrl-,", "cmd-,", OpenSettings),
     spec!("rerun", "Rerun", "shift-f10", "shift-f10", Rerun),
     spec!(

@@ -358,6 +358,17 @@ impl RunView {
         self.handle.is_some() || self.waiting_for_interpreter
     }
 
+    /// Which run commands apply now; the toolbar and the main menu enable
+    /// their entries from it.
+    pub fn commands(&self) -> RunCommands {
+        let running = self.is_running();
+        RunCommands {
+            can_rerun_failed: !running && !self.model.failed_nodeids().is_empty(),
+            can_stop: running,
+            watching: self.watch,
+        }
+    }
+
     /// Aggregated status, for the tab icon.
     pub fn status(&self) -> TestStatus {
         if self.is_running() {
@@ -1531,8 +1542,9 @@ impl RunView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.app_theme().colors;
-        let running = self.is_running();
-        let has_failed = !running && !self.model.failed_nodeids().is_empty();
+        let commands = self.commands();
+        let running = commands.can_stop;
+        let has_failed = commands.can_rerun_failed;
         let has_failures = self.model.counts().failures() > 0;
         let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(colors.border);
         let labels = AppSettings::get(cx).appearance.toolbar_labels;
@@ -2376,4 +2388,15 @@ fn set_toolbar_labels(on: bool, cx: &mut App) {
     let mut table = AppSettings::table(cx).clone();
     pytrine_core::settings::set_path(&mut table, "appearance.toolbar_labels", on.into());
     AppSettings::set_table(table, true, cx);
+}
+
+/// State of a run tab's commands (see [`RunView::commands`]).
+#[derive(Clone, Copy)]
+pub struct RunCommands {
+    /// Failed tests to run again, and no run going.
+    pub can_rerun_failed: bool,
+    /// A run is going.
+    pub can_stop: bool,
+    /// Watch mode is on.
+    pub watching: bool,
 }
