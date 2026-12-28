@@ -145,6 +145,7 @@ instead.
 | Ctrl+Shift+P             | Cmd+Shift+P    | Command palette             |
 | Ctrl+P                   | Cmd+P          | Go to file or test          |
 | Ctrl+O                   | Cmd+O          | Open project                |
+| Ctrl+Alt+O               | Cmd+Option+O   | Switch project              |
 | Ctrl+,                   | Cmd+,          | Settings                    |
 | Shift+F10                | Shift+F10      | Rerun                       |
 | Ctrl+Shift+F10           | Cmd+Shift+F10  | Rerun failed tests          |
@@ -217,13 +218,22 @@ links: a click opens the file at that line, and their context menu has *Copy
 path* (relative to the project root) and *Copy path from system root*
 (absolute).
 
+## Main menu
+
+The menu button (☰) at the left of the header lists the main commands with
+their shortcuts: open, switch, reload and close a project, the command palette and
+go to file or test, rerun, rerun failed tests, stop the run, watch mode and
+run history, the light/dark theme, settings, about and quit.
+
 ## Projects and sessions
 
-Several projects can be open at once, each in its own tab in the header. Open
-projects, the active one, and the window size, position and state (normal /
-maximized / fullscreen) are saved to `~/.local/share/pytrine/session.toml`
-(platform data dir) and restored on the next start. A project given on the
-command line is opened in addition and made active. On Wayland the compositor
+One project is open at a time; its tabs (previews, run tabs, run history) are
+shown in the header, next to the project switcher. Opening another project
+closes the current one, as closing it would: its state and run tabs are saved
+and its runs are stopped. The open project and the window size, position and
+state (normal / maximized / fullscreen) are saved to
+`~/.local/share/pytrine/session.toml` (platform data dir) and restored on the
+next start. A project given on the command line replaces the open one. On Wayland the compositor
 places windows, so only size and state are restored there.
 
 Each project's UI state is saved there too and restored when the project is
@@ -236,8 +246,13 @@ selection, name filter, outcome filter, sort order and watch mode. They are writ
 `~/.local/share/pytrine/tabs/<project>-<hash>/` when the app quits or the
 project is closed; a run still going at that moment is restored as
 interrupted. The history tab is not restored.
-The welcome screen lists recently opened projects. With *Restore the previous
-session* turned off in the settings, the session is not restored.
+The welcome screen lists recently opened projects. The project switcher
+(Ctrl+Alt+O, or the button with the active project's name at the left of the
+header) lists the open project, then the recent ones. Type to filter them by
+name (fuzzy); Up / Down and Enter, or a click, switch to a project, and Escape
+closes the list. The ✕ that appears on a hovered row closes the open project,
+or removes a recent one from the list. With *Restore the previous session*
+turned off in the settings, the session is not restored.
 
 ## Command palette and quick open
 
@@ -311,7 +326,7 @@ runs.
 
 ## Settings
 
-Settings (Ctrl+, or the gear in the header) are grouped into Appearance
+Settings (Ctrl+, or *Settings* in the menu at the left of the header) are grouped into Appearance
 (theme, fonts, density, durations), Explorer (hidden files, `.gitignore`,
 tests only), Editor, Python (interpreter, extra pytest arguments, uv sync),
 Runner (failure focus, reuse of run tabs, history limit, output limit, stop

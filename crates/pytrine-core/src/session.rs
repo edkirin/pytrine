@@ -109,6 +109,11 @@ impl Session {
         self.recent_projects.truncate(limit);
     }
 
+    /// Drops `path` from the recent projects.
+    pub fn remove_recent(&mut self, path: &Path) {
+        self.recent_projects.retain(|p| p != path);
+    }
+
     pub fn default_path() -> Option<PathBuf> {
         directories::ProjectDirs::from("", "", "pytrine")
             .map(|dirs| dirs.data_local_dir().join("session.toml"))
@@ -272,5 +277,7 @@ mod tests {
         session.add_recent(a.clone(), 2);
         session.add_recent(b.clone(), 2);
         assert_eq!(session.recent_projects, [b.clone(), a.clone()]);
+        session.remove_recent(&b);
+        assert_eq!(session.recent_projects, [a]);
     }
 }
