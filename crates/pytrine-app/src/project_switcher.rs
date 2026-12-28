@@ -1,5 +1,5 @@
-//! Project switcher: the header dropdown listing the open and the recent
-//! projects, filtered by name as you type. Its owner (the workspace) feeds it
+//! Project switcher: the header dropdown listing the open project and the
+//! recent ones, filtered by name as you type. Its owner (the workspace) feeds it
 //! the projects with [`ProjectSwitcher::set_projects`] and acts on its
 //! [`SwitcherEvent`]s.
 
@@ -11,7 +11,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pytrine_core::fuzzy::fuzzy_filter_tiered;
+use pytrine_core::fuzzy::fuzzy_filter;
 
 use crate::theme::ActiveTheme as _;
 
@@ -20,9 +20,7 @@ use crate::theme::ActiveTheme as _;
 pub struct SwitcherProject {
     pub path: PathBuf,
     pub name: String,
-    /// Open in a tab; otherwise only in the recent projects.
-    pub open: bool,
-    /// The project of the active tab.
+    /// The open project.
     pub active: bool,
 }
 
@@ -30,8 +28,8 @@ pub struct SwitcherProject {
 pub enum SwitcherEvent {
     /// Open the project, or go to its tab.
     Open(PathBuf),
-    /// Close the tab of an open project.
-    Close(PathBuf),
+    /// Close the open project.
+    Close,
     /// Remove a project from the recent projects.
     Forget(PathBuf),
 }
@@ -42,7 +40,7 @@ impl EventEmitter<SwitcherEvent> for ProjectSwitcher {}
 pub struct ProjectSwitcher {
     open: bool,
     input: Entity<InputState>,
-    /// Open projects in tab order, then the recent ones not open.
+    /// The open project, then the recent ones.
     projects: Vec<SwitcherProject>,
     /// Shown projects: indices into `projects` with the matched byte
     /// positions in their name.
@@ -138,19 +136,9 @@ impl ProjectSwitcher {
         cx.notify();
     }
 
-    /// Scrolls the list so the selected row shows; the section headings are
-    /// children of the list too.
+    /// Scrolls the list so the selected row shows.
     fn scroll_to_selected(&self) {
-        let Some(&(i, _)) = self.rows.get(self.selected) else {
-            return;
-        };
-        let any_open = self.rows.iter().any(|&(i, _)| self.projects[i].open);
-        let headings = if self.projects[i].open || !any_open {
-            1
-        } else {
-            2
-        };
-        self.scroll.scroll_to_item(self.selected + headings);
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// Closes the switcher and asks to open the project of `row`.
@@ -178,19 +166,6 @@ impl ProjectSwitcher {
         cx.stop_propagation();
     }
 
-    fn render_heading(&self, label: &'static str, cx: &App) -> AnyElement {
-        let colors = cx.app_theme().colors;
-        div()
-            .px_2()
-            .pt_2()
-            .pb_1()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(colors.text_muted)
-            .child(label)
-            .into_any_element()
-    }
-
     fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.app_theme().colors;
         let (i, positions) = &self.rows[row];
@@ -208,10 +183,11 @@ impl ProjectSwitcher {
             })
             .collect();
         let path = project.path.clone();
-        let (remove_tooltip, event): (&str, fn(PathBuf) -> SwitcherEvent) = if project.open {
-            ("Close project", SwitcherEvent::Close)
+        let active = project.active;
+        let remove_tooltip = if active {
+            "Close project"
         } else {
-            ("Remove from recent projects", SwitcherEvent::Forget)
+            "Remove from recent projects"
         };
         let group: SharedString = format!("switcher-row-{row}").into();
         div()
@@ -280,7 +256,11 @@ impl ProjectSwitcher {
                     })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(event(path.clone()));
+                        cx.emit(if active {
+                            SwitcherEvent::Close
+                        } else {
+                            SwitcherEvent::Forget(path.clone())
+                        });
                     })),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.confirm(row, window, cx)))
@@ -298,18 +278,7 @@ impl Render for ProjectSwitcher {
             .max_h(px(420.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        let mut shown_open = false;
-        let mut shown_recent = false;
         for row in 0..self.rows.len() {
-            let open = self.projects[self.rows[row].0].open;
-            if open && !shown_open {
-                shown_open = true;
-                list = list.child(self.render_heading("Open projects", cx));
-            }
-            if !open && !shown_recent {
-                shown_recent = true;
-                list = list.child(self.render_heading("Recent projects", cx));
-            }
             list = list.child(self.render_row(row, cx));
         }
         if self.rows.is_empty() {
@@ -345,22 +314,16 @@ impl Render for ProjectSwitcher {
 
 /// Projects matching `query` by name, as indices into `projects` with the
 /// matched byte positions: all of them in order for an empty query,
-/// otherwise best first, open projects before recent ones.
+/// otherwise best first.
 fn filter_projects(projects: &[SwitcherProject], query: &str) -> Vec<(usize, Vec<usize>)> {
     let query = query.trim();
     if query.is_empty() {
         return (0..projects.len()).map(|i| (i, Vec::new())).collect();
     }
-    fuzzy_filter_tiered(
-        query,
-        projects
-            .iter()
-            .map(|p| (p.name.as_str(), u8::from(!p.open))),
-        usize::MAX,
-    )
-    .into_iter()
-    .map(|(i, m)| (i, m.positions))
-    .collect()
+    fuzzy_filter(query, projects.iter().map(|p| p.name.as_str()), usize::MAX)
+        .into_iter()
+        .map(|(i, m)| (i, m.positions))
+        .collect()
 }
 
 /// Up to two letters standing for a project: the first letters of its first
@@ -399,30 +362,24 @@ mod tests {
 
     use super::{SwitcherProject, filter_projects, initials};
 
-    fn project(name: &str, open: bool) -> SwitcherProject {
+    fn project(name: &str) -> SwitcherProject {
         SwitcherProject {
             path: PathBuf::from("/p").join(name),
             name: name.to_string(),
-            open,
             active: false,
         }
     }
 
     #[test]
-    fn filter_keeps_order_without_query_and_open_projects_first() {
-        let projects = [
-            project("zeta-api", true),
-            project("alpha", true),
-            project("zeta", false),
-        ];
+    fn filter_keeps_order_without_query_else_best_first() {
+        let projects = [project("zeta-api"), project("alpha"), project("zeta")];
         let rows: Vec<usize> = filter_projects(&projects, " ")
             .into_iter()
             .map(|(i, _)| i)
             .collect();
         assert_eq!(rows, [0, 1, 2]);
-        // "zeta" matches the recent project better, but open ones come first.
         let rows = filter_projects(&projects, "zeta");
-        assert_eq!(rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [2, 0]);
         assert_eq!(rows[0].1, [0, 1, 2, 3]);
         assert!(filter_projects(&projects, "xyz").is_empty());
     }

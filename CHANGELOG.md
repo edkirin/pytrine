@@ -13,14 +13,25 @@ it as the GitHub release notes.
 
 ### Added
 
-- A project switcher in the header (Ctrl+Alt+O, or the button with the
-  active project's name) lists the open and the recent projects. Type to
-  filter them by name, use the arrow keys and Enter to switch, and the ✕ on a
-  row to close an open project or remove one from the recent projects.
+- A project switcher in the header (Ctrl+Alt+O, or the button with the open
+  project's name) lists the open project and the recent ones. Type to filter
+  them by name, use the arrow keys and Enter to switch, and the ✕ on a row to
+  close the open project or remove one from the recent projects.
 - A menu button (☰) at the left of the header lists the main commands with
-  their shortcuts.
+  their shortcuts. Commands that do not apply right now (*Stop run* with no
+  run going, *Rerun failed tests* with nothing failed, project commands with
+  no project open) are greyed out, like the matching toolbar buttons.
+- *Close project* (in the menu and the command palette) closes the open
+  project and shows the welcome screen.
 
 ### Changed
+
+- One project is open at a time: the project tabs are gone, and opening or
+  switching to another project closes the current one (its state and run
+  tabs are saved, its runs stopped). The project's tabs (previews, runs,
+  history) moved up into the header. While a project opens, a spinner shows
+  in its place and a progress line runs under the header until its files are
+  scanned.
 
 - *Open project*, *Settings* and *About Pytrine* moved from header buttons to
   the new menu.

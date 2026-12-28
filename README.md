@@ -125,9 +125,9 @@ by hand apply right away.
 
 ### Small things that add up
 
-- **Multiple projects** in tabs, with a searchable switcher of open and
-  recent projects. Pytrine restores your session on start: open projects,
-  tabs, run results, panel sizes and the window position.
+- **Project switcher:** a searchable list of recent projects in the header.
+  Pytrine restores your session on start: the open project, its tabs, run
+  results, panel sizes and the window position.
 - **Open in your editor:** jump from any test or traceback line to VS Code,
   PyCharm, Zed, Neovim, Sublime Text or a command of your own, at the exact
   line.
