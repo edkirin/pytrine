@@ -11,6 +11,8 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-28
+
 ### Added
 
 - A project switcher in the header (Ctrl+Alt+O, or the button with the open
@@ -126,7 +128,8 @@ First public release.
 - Multiple projects in tabs with session restore, open in external editor,
   desktop notifications, find, go to line and soft wrap.
 
-[Unreleased]: https://github.com/edkirin/pytrine/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/edkirin/pytrine/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/edkirin/pytrine/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/edkirin/pytrine/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/edkirin/pytrine/compare/v0.1.2...v1.0.0
 [0.1.2]: https://github.com/edkirin/pytrine/compare/v0.1.1...v0.1.2
