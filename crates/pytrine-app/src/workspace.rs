@@ -8,6 +8,7 @@ use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     menu::{DropdownMenu as _, PopupMenuItem},
+    popover::Popover,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use pytrine_core::{Session, WindowMode, WindowState};
 use crate::cli::OpenRequest;
 use crate::explorer::project_name;
 use crate::keymap::*;
+use crate::project_switcher::{ProjectSwitcher, SwitcherEvent, SwitcherProject};
 use crate::project_view::{ProjectView, ProjectViewEvent};
 use crate::settings_store::AppSettings;
 use crate::theme::ActiveTheme as _;
@@ -24,6 +26,8 @@ pub struct Workspace {
     projects: Vec<(Entity<ProjectView>, Subscription)>,
     active: Option<usize>,
     session: Session,
+    /// The header dropdown of open and recent projects.
+    switcher: Entity<ProjectSwitcher>,
     focus: FocusHandle,
     /// Window title last set, to update it only when it changes.
     title: String,
@@ -45,7 +49,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let switcher = cx.new(|cx| ProjectSwitcher::new(window, cx));
         let subscriptions = vec![
+            cx.observe(&switcher, |_, _, cx| cx.notify()),
+            cx.subscribe(&switcher, |this, _, event, cx| {
+                this.switcher_event(event, cx)
+            }),
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)),
             cx.on_app_quit(|this, cx| {
                 this.save_run_tabs(cx);
@@ -70,6 +79,7 @@ impl Workspace {
             projects: Vec::new(),
             active: None,
             session: session.clone(),
+            switcher,
             focus: cx.focus_handle(),
             title: String::new(),
             _save_task: None,
@@ -192,6 +202,60 @@ impl Workspace {
         self.active = Some(ix);
         self.session_changed(cx);
         cx.notify();
+    }
+
+    /// Acts on a pick in the project switcher.
+    fn switcher_event(&mut self, event: &SwitcherEvent, cx: &mut Context<Self>) {
+        match event {
+            SwitcherEvent::Open(path) => self.open_project(path.clone(), cx),
+            SwitcherEvent::Close(path) => {
+                if let Some(ix) = self
+                    .projects
+                    .iter()
+                    .position(|(p, _)| Self::project_root(p, cx) == *path)
+                {
+                    self.close_project(ix, cx);
+                }
+            }
+            SwitcherEvent::Forget(path) => {
+                self.session.remove_recent(path);
+                self.save_session_now();
+                cx.notify();
+            }
+        }
+    }
+
+    /// The projects for the switcher: open ones in tab order, then the
+    /// recent ones that are not open.
+    fn switcher_projects(&self, cx: &App) -> Vec<SwitcherProject> {
+        let open: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .map(|(p, _)| Self::project_root(p, cx))
+            .collect();
+        let recent = self
+            .session
+            .recent_projects
+            .iter()
+            .filter(|p| !open.contains(p))
+            .map(|path| (path.clone(), false));
+        open.iter()
+            .cloned()
+            .map(|path| (path, true))
+            .chain(recent)
+            .enumerate()
+            .map(|(ix, (path, is_open))| SwitcherProject {
+                name: project_name(&path),
+                active: is_open && self.active == Some(ix),
+                open: is_open,
+                path,
+            })
+            .collect()
+    }
+
+    fn switch_project(&mut self, _: &SwitchProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher
+            .update(cx, |s, cx| s.set_open(true, window, cx));
     }
 
     fn activate_project(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -576,25 +640,9 @@ impl Workspace {
             .bg(colors.bar)
             .border_b_1()
             .border_color(colors.border)
-            .child(Icon::new(crate::assets::ExtraIcon::FlaskConical).text_color(colors.accent))
-            .when(self.projects.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.text)
-                        .child("Pytrine"),
-                )
-            })
+            .child(render_app_menu())
+            .child(self.render_switcher(cx))
             .child(div().flex_1().min_w_0().h_full().child(tabs))
-            .child(
-                Button::new("open-project")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open…")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenProject), cx)),
-            )
             .child(
                 Button::new("command-palette")
                     .ghost()
@@ -603,22 +651,42 @@ impl Workspace {
                     .tooltip("Command palette")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(CommandPalette), cx)),
             )
-            .child(
-                Button::new("open-settings")
+    }
+
+    /// The project switcher's trigger button and popover.
+    fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label: SharedString = match self.active_project() {
+            Some(view) => project_name(&Self::project_root(view, cx)).into(),
+            None => "Pytrine".into(),
+        };
+        let tooltip = crate::keymap::tooltip(
+            "Switch project",
+            "switch_project",
+            &AppSettings::get(cx).keymap,
+        );
+        let switcher = self.switcher.clone();
+        let content = switcher.clone();
+        let toggle = switcher.clone();
+        Popover::new("project-switcher")
+            .p_2()
+            .open(switcher.read(cx).is_open())
+            .track_focus(&switcher.read(cx).focus_handle(cx))
+            .on_open_change(move |open, window, cx| {
+                toggle.update(cx, |s, cx| s.set_open(*open, window, cx));
+            })
+            .trigger(
+                Button::new("project-switcher-button")
                     .ghost()
                     .small()
-                    .icon(IconName::Settings)
-                    .tooltip("Settings")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+                    .icon(
+                        Icon::new(crate::assets::ExtraIcon::FlaskConical)
+                            .text_color(cx.app_theme().colors.accent),
+                    )
+                    .label(label)
+                    .dropdown_caret(true)
+                    .tooltip(tooltip),
             )
-            .child(
-                Button::new("about")
-                    .ghost()
-                    .small()
-                    .icon(crate::assets::ExtraIcon::Info)
-                    .tooltip("About Pytrine")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx)),
-            )
+            .content(move |_, _, _| content.clone())
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -798,6 +866,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_title(window, cx);
+        let projects = self.switcher_projects(cx);
+        self.switcher
+            .update(cx, |s, cx| s.set_projects(projects, cx));
         let colors = cx.app_theme().colors;
         let body = match self.active_project() {
             Some(project) => project.clone().into_any_element(),
@@ -807,6 +878,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::prompt_open_project))
+            .on_action(cx.listener(Self::switch_project))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::close_other_tabs))
@@ -843,6 +915,36 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.render_status_bar(cx))
     }
+}
+
+/// The hamburger menu at the left of the header: the app's main commands,
+/// with their shortcuts.
+fn render_app_menu() -> impl IntoElement {
+    Button::new("app-menu")
+        .ghost()
+        .small()
+        .icon(crate::assets::ExtraIcon::Menu)
+        .tooltip("Menu")
+        .dropdown_menu(|menu, _, _| {
+            menu.menu("Open project…", Box::new(OpenProject))
+                .menu("Switch project…", Box::new(SwitchProject))
+                .menu("Reload project", Box::new(ReloadProject))
+                .separator()
+                .menu("Command palette", Box::new(CommandPalette))
+                .menu("Go to file or test", Box::new(QuickOpen))
+                .separator()
+                .menu("Rerun", Box::new(Rerun))
+                .menu("Rerun failed tests", Box::new(RerunFailed))
+                .menu("Stop run", Box::new(StopRun))
+                .menu("Toggle watch mode", Box::new(ToggleWatch))
+                .menu("Run history", Box::new(ShowHistory))
+                .separator()
+                .menu("Toggle light/dark theme", Box::new(ToggleTheme))
+                .menu("Settings", Box::new(OpenSettings))
+                .separator()
+                .menu("About Pytrine", Box::new(About))
+                .menu("Quit", Box::new(Quit))
+        })
 }
 
 /// Reloads the global settings when their file changes on disk.

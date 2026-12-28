@@ -14,6 +14,7 @@ mod ipc;
 mod keymap;
 mod palette;
 mod project;
+mod project_switcher;
 mod project_view;
 mod run_view;
 mod search_bar;

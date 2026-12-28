@@ -125,8 +125,9 @@ by hand apply right away.
 
 ### Small things that add up
 
-- **Multiple projects** in tabs. Pytrine restores your session on start:
-  open projects, tabs, run results, panel sizes and the window position.
+- **Multiple projects** in tabs, with a searchable switcher of open and
+  recent projects. Pytrine restores your session on start: open projects,
+  tabs, run results, panel sizes and the window position.
 - **Open in your editor:** jump from any test or traceback line to VS Code,
   PyCharm, Zed, Neovim, Sublime Text or a command of your own, at the exact
   line.
@@ -195,6 +196,7 @@ gutter, or with <kbd>Shift</kbd>+<kbd>F10</kbd> to run again.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>    | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>   | Command palette           |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd>                     | <kbd>Cmd</kbd>+<kbd>P</kbd>                    | Go to file or test        |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd>                     | <kbd>Cmd</kbd>+<kbd>O</kbd>                    | Open project              |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>O</kbd>      | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>O</kbd>  | Switch project            |
 | <kbd>Shift</kbd>+<kbd>F10</kbd>                  | <kbd>Shift</kbd>+<kbd>F10</kbd>                | Rerun                     |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd>  | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd> | Rerun failed tests        |
 | <kbd>Ctrl</kbd>+<kbd>F2</kbd>                    | <kbd>Cmd</kbd>+<kbd>F2</kbd>                   | Stop run                  |

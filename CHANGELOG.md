@@ -11,6 +11,20 @@ it as the GitHub release notes.
 
 ## [Unreleased]
 
+### Added
+
+- A project switcher in the header (Ctrl+Alt+O, or the button with the
+  active project's name) lists the open and the recent projects. Type to
+  filter them by name, use the arrow keys and Enter to switch, and the ✕ on a
+  row to close an open project or remove one from the recent projects.
+- A menu button (☰) at the left of the header lists the main commands with
+  their shortcuts.
+
+### Changed
+
+- *Open project*, *Settings* and *About Pytrine* moved from header buttons to
+  the new menu.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
